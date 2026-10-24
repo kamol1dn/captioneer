@@ -48,7 +48,7 @@ from .xmeml.pathurl import to_pathurl
 FPS = Timebase(30, ntsc=True)
 # Premiere's tick rate, for the transitions' cutPointTicks.
 TICKS_PER_SECOND = 254016000000
-IMAGE_PROPS = ("image", "logo", "photo")
+IMAGE_PROPS = ("image", "logo", "photo", "avatar")
 
 
 def show(name: str) -> dict:
