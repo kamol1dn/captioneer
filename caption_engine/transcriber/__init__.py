@@ -13,7 +13,8 @@
   jittery kind WhisperX exists to fix). See `kotib_backend` / `mms_align`.
 
 * **Verbatim** (English/German, opt-in) — CrisperWhisper, which keeps "um" and
-  "uh" that Whisper deletes, force-aligned with MMS and with each word's extent
+  "uh" that Whisper deletes, force-aligned (English: English wav2vec2, each
+  token as it is said; German: MMS) and with each word's extent
   measured from the audio. The one to *edit* from: fillers are visible and the
   gaps between words are real silence. See `verbatim_backend`.
 

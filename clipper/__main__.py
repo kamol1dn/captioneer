@@ -10,6 +10,7 @@ Usage:
         --camera B=D:/footage/CamB.mp4 --primary A
     python -m clipper ingest 2026-07-20_ep12
     python -m clipper ingest-status 2026-07-20_ep12
+    python -m clipper retime 2026-07-20_ep12 --out D:/tmp/ep12-retimed
     python -m clipper outline 2026-07-20_ep12
     python -m clipper transcript 2026-07-20_ep12 --start 60 --end 180
     python -m clipper words 2026-07-20_ep12 --start 60 --end 90
@@ -93,6 +94,12 @@ def cmd_ingest(args):
     if args.wait:
         job.done.wait()
     _out({"job_id": job.id, "state": project.ingest_state})
+
+
+def cmd_retime(args):
+    from .retime import retime_project
+    _out(retime_project(_load(args.project_id), args.out, args.camera or None,
+                        device=args.device))
 
 
 def cmd_ingest_status(args):
@@ -293,6 +300,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="auto: English verbatim (fillers kept), else as before")
     c.add_argument("--wait", action="store_true")
     c.set_defaults(func=cmd_ingest)
+
+    c = sub.add_parser("retime", help="re-align an existing verbatim "
+                       "transcript to the audio, keeping its words")
+    c.add_argument("project_id")
+    c.add_argument("--out", default=None,
+                   help="write the re-timed files here instead of in place")
+    c.add_argument("--camera", action="append", help="restrict to these camera ids")
+    c.add_argument("--device", default="cuda")
+    c.set_defaults(func=cmd_retime)
 
     c = sub.add_parser("ingest-status"); c.add_argument("project_id")
     c.set_defaults(func=cmd_ingest_status)
