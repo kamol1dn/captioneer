@@ -30,9 +30,17 @@ This backend keeps them, in four steps:
    here without the space and without the brackets the fillers are spelled
    with.
 
-3. **Force-align each chunk** with MMS (``mms_align``). CrisperWhisper's own word
+3. **Force-align each chunk**: English with the English wav2vec2 model
+   (``en_align``), German with MMS (``mms_align``). CrisperWhisper's own word
    times come from cross-attention DTW and are glued end to end — every pause
    is swallowed by the word before it — so they are only a fallback.
+
+   The aligners know letters only, so each English token is aligned as it is
+   *said* (``spoken``): "2026" as "twenty twenty six", "PHP" as "pee aitch
+   pee". Unspelled, a number had no letters and was interpolated into a
+   sliver, and an abbreviation's three letters were squeezed onto its first
+   syllables, so a cut at its end kept only the "P" (OTG EP25). The transcript
+   keeps the original text.
 
 4. **Measure each token's extent from the audio.** CTC alignment is spiky: it
    marks where a character is most likely, not how long it lasts, so its word
@@ -52,6 +60,7 @@ import numpy as np
 
 from .word import Word, FILLER_LABEL
 from .audio import load_audio, SAMPLE_RATE
+from .spoken import spoken, spoken_tokens
 
 DEFAULT_MODEL = "nyralabs/faster_CrisperWhisper"
 
@@ -83,6 +92,10 @@ MAX_FILLER_EXTEND_S = 1.5
 # breathy "h") murmurs for 100-200 ms before the letter's spike. Measured
 # 170 ms on EP21.
 MAX_ONSET_WALKBACK_S = 0.25
+# ... and further behind a filler that has ended: a word whose first sound has
+# no letter of its own fires late by that sound. EP25's "AI", decoded as
+# "[uh] I.", sounded its "A" 0.31 s before the "I" fired.
+MAX_ONSET_WALKBACK_AFTER_FILLER_S = 0.5
 
 # CrisperWhisper spells fillers in brackets; this also catches ones glued to a
 # neighbour inside a single timed token ("[UM][UH]", "[UH]there").
@@ -138,8 +151,41 @@ def transcribe_verbatim(
         # often shared with Premiere.
         release_model()
 
-    from . import mms_align
-    align_device = align_device or device
+    words, n_aligned = _align_all(audio, env, chunks, raw, language,
+                                  align_device or device, say)
+    say(f"verbatim: {len(words)} tokens, "
+        f"{sum(1 for w in words if FILLER_LABEL.fullmatch(w.text))} fillers, "
+        f"{n_aligned}/{sum(1 for r in raw if r)} chunks force-aligned")
+    return words
+
+
+def retime_words(audio_path: str, words: Sequence[Word],
+                 language: str = "en", device: str = "cuda",
+                 progress: Optional[Callable[[str], None]] = None) -> List[Word]:
+    """Re-time an existing verbatim transcript without transcribing it again.
+
+    The text is kept exactly; only alignment and extents (steps 3 and 4) run
+    again, over the same silence-cut chunks: they are a function of the audio
+    alone, so each word files back into the chunk it was decoded in. This is how
+    a project transcribed before an alignment fix picks the fix up while its
+    words, and everything keyed to their text, stay as they are.
+    """
+    say = progress or (lambda _msg: None)
+    audio = load_audio(audio_path)
+    env = _envelope(audio)
+    chunks = chunk_bounds(env)
+    raw = file_tokens([(w.text, w.start, w.end) for w in words], chunks)
+    out, n_aligned = _align_all(audio, env, chunks, raw, (language or "en").lower(),
+                                device, say)
+    say(f"retimed {len(out)} tokens, "
+        f"{n_aligned}/{sum(1 for r in raw if r)} chunks force-aligned")
+    return out
+
+
+def _align_all(audio, env, chunks, raw, language, device, say):
+    """Steps 3 and 4 over every chunk: the refined words, and how many chunks
+    force-aligned."""
+    aligner = _aligner(language)
     timed_all: List[Tuple[str, float, float, float, float]] = []
     n_aligned = 0
     for ci, (c0, c1) in enumerate(chunks):
@@ -147,22 +193,19 @@ def transcribe_verbatim(
         if not tokens:
             continue
         seg = audio[int(c0 * SAMPLE_RATE):int(c1 * SAMPLE_RATE)]
-        timed = _align_chunk(mms_align, seg, tokens, c0, align_device)
+        timed = _align_chunk(aligner, seg, tokens, c0, device, language)
         if timed is None:
             timed = [(t, s, e, 0.0, s) for t, s, e in tokens]   # DTW fallback
         else:
             n_aligned += 1
         timed_all.extend(timed)
-        if progress and (ci + 1) % 20 == 0:
+        if (ci + 1) % 20 == 0:
             say(f"aligned {ci + 1}/{len(chunks)} chunks")
 
     timed_all.sort(key=lambda x: (x[1], x[2]))
     words = [Word(text=t, start=s, end=e, probability=p) for t, s, e, p, _ in timed_all]
     refine_extents(words, env, chunks, last_char=[lc for *_, lc in timed_all])
-    say(f"verbatim: {len(words)} tokens, "
-        f"{sum(1 for w in words if FILLER_LABEL.fullmatch(w.text))} fillers, "
-        f"{n_aligned}/{sum(1 for r in raw if r)} chunks force-aligned")
-    return words
+    return words, n_aligned
 
 
 # ── 1. chunking ──────────────────────────────────────────────────────────────
@@ -278,6 +321,21 @@ def file_words(segments, chunks, say=lambda _m: None) -> List[List[Tuple[str, fl
     return out
 
 
+def file_tokens(tokens: Sequence[Tuple[str, float, float]],
+                chunks) -> List[List[Tuple[str, float, float]]]:
+    """(text, start, end) tokens -> one list per chunk, each by its own start.
+
+    For tokens that already exist (``retime_words``); decoding files by the
+    recogniser's word instead, so a split filler stays with its word.
+    """
+    starts = np.array([a for a, _ in chunks])
+    out: List[List[Tuple[str, float, float]]] = [[] for _ in chunks]
+    for t, s, e in tokens:
+        ci = int(np.searchsorted(starts, float(s) + 1e-3, side="right")) - 1
+        out[min(max(ci, 0), len(chunks) - 1)].append((t, float(s), float(e)))
+    return out
+
+
 def split_token(text: str, start: float, end: float) -> List[Tuple[str, float, float]]:
     """One timed model token -> separately alignable units.
 
@@ -308,24 +366,43 @@ def split_token(text: str, start: float, end: float) -> List[Tuple[str, float, f
 
 # ── 3. alignment ─────────────────────────────────────────────────────────────
 
-def _spell(text: str) -> str:
-    """What the aligner should listen for: a filler's sound, not its brackets."""
-    m = FILLER_LABEL.fullmatch(text)
-    if m:
-        return _FILLER_SPELLING.get(m.group(1), m.group(1).replace("_", ""))
-    return text
+def _aligner(language: str):
+    """English: the English wav2vec2 model, which hears English numbers that
+    MMS can't (see ``en_align``). German: MMS."""
+    if language == "en":
+        from . import en_align
+        return en_align
+    from . import mms_align
+    return mms_align
 
 
-def _align_chunk(mms_align, seg_audio: np.ndarray,
+def _spell(text: str, language: str = "en") -> str:
+    """What the aligner should listen for: a filler's sound, not its brackets;
+    an English token as it is said, not as it is written."""
+    return _spellings([text], language)[0]
+
+
+def _spellings(texts: Sequence[str], language: str = "en") -> List[str]:
+    """``_spell`` over a chunk's tokens, read in context ("A" before ".I.")."""
+    out = spoken_tokens(texts) if language == "en" else list(texts)
+    for i, text in enumerate(texts):
+        m = FILLER_LABEL.fullmatch(text)
+        if m:
+            out[i] = _FILLER_SPELLING.get(m.group(1), m.group(1).replace("_", ""))
+    return out
+
+
+def _align_chunk(aligner, seg_audio: np.ndarray,
                  tokens: Sequence[Tuple[str, float, float]], offset: float,
-                 device: str) -> Optional[List[Tuple[str, float, float, float, float]]]:
+                 device: str, language: str = "en",
+                 ) -> Optional[List[Tuple[str, float, float, float, float]]]:
     """Force-align one chunk's tokens: (text, start, end, score, last-letter
     start) each. None when the chunk can't be aligned."""
     if seg_audio.size < SAMPLE_RATE // 10:
         return None
     try:
-        timed = mms_align.align_words(seg_audio, [_spell(t) for t, _, _ in tokens],
-                                      device=device, last_char=True)
+        timed = aligner.align_words(seg_audio, _spellings([t for t, _, _ in tokens], language),
+                                    device=device, last_char=True)
     except Exception:          # CTC needs >= 1 frame per token; garbage in, fall back
         return None
     if len(timed) != len(tokens):
@@ -377,16 +454,27 @@ def refine_extents(words: List[Word], env: np.ndarray,
                        level * 0.063))                           # -24 dB under the token
 
     ends = []
+    fillers = [bool(FILLER_LABEL.fullmatch(w.text)) for w in words]
+    ended_in_quiet = []
     for i, w in enumerate(words):
         s0, e0 = ctc[i]
         nxt = ctc[i + 1][0] if i + 1 < len(words) else total
-        # Never search before the word's own middle: a one-letter word's "last
-        # letter" is its first.
-        tail = max(last_char[i] if last_char else e0, (s0 + e0) / 2.0)
-        tail = min(tail, e0)
-        reach = MAX_FILLER_EXTEND_S if FILLER_LABEL.fullmatch(w.text) else MAX_WORD_EXTEND_S
+        if fillers[i]:
+            # A filler is one held vowel or nasal, with no stop closure inside
+            # it, so its first sustained quiet is its end. Its letters can't
+            # say where that is: CTC pins the first and holds the last over
+            # whatever follows, the next word's onset included (EP25: "AI"
+            # decoded as "[uh] I.", whose "h" sat on the "A").
+            tail = _first_sound(env, s0, e0, thr[i])
+        else:
+            # Never search before the word's own middle: a one-letter word's
+            # "last letter" is its first.
+            tail = max(last_char[i] if last_char else e0, (s0 + e0) / 2.0)
+            tail = min(tail, e0)
+        reach = MAX_FILLER_EXTEND_S if fillers[i] else MAX_WORD_EXTEND_S
         hi = max(e0, min(nxt, e0 + reach))
         end = _sound_end(env, tail, hi, thr[i])
+        ended_in_quiet.append(end is not None)
         if end is None:
             # No pause: the words run together (or the sound outlasts the reach
             # — bleed, a drawl). Either way the quietest moment is the boundary.
@@ -396,7 +484,16 @@ def refine_extents(words: List[Word], env: np.ndarray,
     for i, w in enumerate(words):
         s0 = ctc[i][0]
         prev_end = ends[i - 1] if i > 0 else 0.0
-        lo = min(s0, max(prev_end, s0 - MAX_ONSET_WALKBACK_S))
+        walkback = MAX_ONSET_WALKBACK_S
+        if fillers[i]:
+            # A drawl can come before a filler's letters as well as after:
+            # in a long "aaam" the aligners pin only the "m" (EP25 1641.5).
+            walkback = MAX_FILLER_EXTEND_S
+        elif i > 0 and fillers[i - 1] and ended_in_quiet[i - 1]:
+            # Nothing after a filler's silence is the filler's, so the word may
+            # begin anywhere back to it.
+            walkback = MAX_ONSET_WALKBACK_AFTER_FILLER_S
+        lo = min(s0, max(prev_end, s0 - walkback))
         start = _sound_start(env, lo, s0, thr[i])
         if start is None:
             start = prev_end if lo <= prev_end else _dip(smooth, lo, s0)
@@ -411,11 +508,17 @@ INTERNAL_QUIET_S = 0.25
 
 
 def max_token_s(text: str) -> float:
-    """The longest a token can plausibly sound: fillers drawl, words don't."""
+    """The longest a token can plausibly sound: fillers drawl, words don't.
+
+    Counted on the token as said: "2026." has no letters but takes a second to
+    say ("twenty twenty six"), and capped on its four characters it was cut
+    back to a third of that. The ceiling is per spoken word: "$110M" is six.
+    """
     if FILLER_LABEL.fullmatch(text):
         return 2.0
-    letters = sum(ch.isalpha() for ch in text)
-    return min(1.5, 0.3 + 0.1 * max(letters, 1))
+    said = spoken(text)
+    letters = max(sum(ch.isalpha() for ch in text), sum(ch.isalpha() for ch in said))
+    return min(1.5 * max(len(said.split()), 1), 0.3 + 0.1 * max(letters, 1))
 
 
 def trim_overlong(words: List[Word], env: np.ndarray,
@@ -500,6 +603,15 @@ def _sound_end(env: np.ndarray, start: float, limit: float,
         else:
             quiet = 0
     return None
+
+
+def _first_sound(env: np.ndarray, start: float, limit: float, thr: float) -> float:
+    """The first moment from ``start`` the audio is over ``thr`` (``start`` if
+    it never is before ``limit``)."""
+    a = max(0, int(start / HOP_S))
+    b = min(env.size, int(np.ceil(limit / HOP_S)))
+    loud = np.nonzero(env[a:b] >= thr)[0]
+    return (a + int(loud[0])) * HOP_S if loud.size else start
 
 
 def _sound_start(env: np.ndarray, limit: float, start: float,

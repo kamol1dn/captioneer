@@ -147,15 +147,19 @@ ProRes 4444 `.mov` files that drop onto a track above the footage in any NLE.
 | **WhisperX** | English (default) | Forced alignment, about ±20-50 ms |
 | **faster-whisper** | English, `--no-align` | Inferred, drifts ±100-300 ms |
 | **Kotib + MMS** | Uzbek (`language=uz`) | MMS forced alignment |
-| **Verbatim** | English editing (clipper default) | MMS alignment, extents measured from the audio |
+| **Verbatim** | English editing (clipper default) | English wav2vec2 alignment (MMS for German), extents measured from the audio |
 
 Verbatim is for cutting, not captioning. Whisper deletes "um" and "uh" and
 folds their time into neighbouring words, so a pause in its transcript can be a
 filler and a cut placed there lands in it. The verbatim backend runs
 [CrisperWhisper](https://github.com/nyrahealth/CrisperWhisper)
 (`nyralabs/faster_CrisperWhisper`, non-commercial licence), which keeps fillers
-as tokens, then force-aligns each chunk with MMS and measures every token's
-start and end from the audio. Captions never show the fillers.
+as tokens, then force-aligns each chunk and measures every token's start and
+end from the audio. Numbers and abbreviations are aligned as they are said
+("2026" as "twenty twenty-six", "PHP" as "P H P"). Captions never show the
+fillers. A project transcribed before an alignment fix picks it up with
+`python -m clipper retime <project>`, which re-aligns the existing words
+without transcribing again.
 
 Every visual setting is a field on the `CaptionStyle` dataclass: font, size,
 tracking, colors, stroke, background box, highlight mode (`none`/`scale`/`box`),

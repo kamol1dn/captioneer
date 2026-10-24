@@ -194,6 +194,22 @@ neighbours, keeping everything monotonic.
   "dunyo"   [0.40 – 0.95]   ← aligned
 ```
 
+Interpolation only works when the gap really is the word. On English episodes
+it often isn't: "2026" is a second of speech, and squeezed into the gap it came
+out 0.05 s long. So the English verbatim path aligns each token **as it is
+said** ([`spoken.py`](spoken.py)), and only falls back to interpolation for
+what still has no letters:
+
+```
+  "2026."   ──spoken──►  twenty twenty siks
+  "PHP"     ──spoken──►  pee aitch pee      (three letters, six syllables)
+  "$110M"   ──spoken──►  one hundred and ten million dollars
+```
+
+That path also aligns with an English-only wav2vec2 instead of MMS: on OTG
+EP25, MMS heard nothing at all while a host said "twenty twenty-seven", and
+put the words 1.5 s late (see [`en_align.py`](en_align.py)).
+
 ---
 
 ## 8. How this maps to the code

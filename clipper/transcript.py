@@ -120,7 +120,8 @@ def speaker_words(project, utterances: List[Utterance]) -> Dict[str, List[Word]]
     return out
 
 
-def save_utterances(utterances: List[Utterance], project) -> None:
+def save_utterances(utterances: List[Utterance], project, path=None) -> None:
+    """To the project's transcript, or to ``path`` (a re-time written aside)."""
     data = []
     for u in utterances:
         d = {"index": u.index, "start": u.start, "end": u.end, "text": u.text}
@@ -128,7 +129,7 @@ def save_utterances(utterances: List[Utterance], project) -> None:
             d["speaker"] = u.speaker
             d["speaker_confidence"] = u.speaker_confidence
         data.append(d)
-    paths.write_json_atomic(utterances_path(project), data)
+    paths.write_json_atomic(path or utterances_path(project), data)
 
 
 def load_utterances(project) -> List[Utterance]:
