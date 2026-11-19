@@ -15,7 +15,7 @@
 // units wide, the guest pane ~2059 — `wide` switches layouts between them.
 import { loadFont } from "@remotion/fonts";
 import React from "react";
-import { AbsoluteFill, Easing, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, Easing, Img, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 
 export const BODY = "OTG Helvetica";
 export const DISPLAY = "OTG Helvetica Condensed";
@@ -165,22 +165,56 @@ export const Rule: React.FC<{ p?: number; color?: string; weight?: number; style
   return <div style={{ height: weight * u, background: color, width: `${p * 100}%`, ...style }} />;
 };
 
-export type Framed = { kicker?: string; title?: string; source?: string };
+/**
+ * A brand mark. Files are trimmed to the artwork (no margins), so `aspect` is the mark's own
+ * width/height and alignment is to the ink. Sized by visual weight: `size` is the height a ~4:1
+ * wordmark gets; a square mark gets taller and a long wordmark shorter, so they read alike.
+ * `plate`: a mark that has to sit on white gets a white plate with even padding.
+ */
+export type LogoSpec = string | { src: string; aspect?: number; plate?: boolean; scale?: number };
+
+export const logoHeight = (size: number, aspect = 4) => size * Math.min(1.45, Math.max(0.62, Math.sqrt(4 / aspect)));
+
+/** The width, in units, a Logo of this size takes (plate included): lets a list give all its
+ *  logos one column, so the words after them start on the same line. */
+export const logoWidth = (logo: LogoSpec, size: number) => {
+  const spec = typeof logo === "string" ? { src: logo } : logo;
+  const h = logoHeight(size, spec.aspect) * (spec.scale ?? 1) * (spec.plate ? 0.82 : 1);
+  return h * (spec.aspect ?? 4) + (spec.plate ? h * 0.84 : 0);
+};
+
+export const Logo: React.FC<{ logo: LogoSpec; size: number; style?: React.CSSProperties }> = ({ logo, size, style }) => {
+  const { u } = usePanel();
+  const spec = typeof logo === "string" ? { src: logo } : logo;
+  // A plate adds its own white area, so the mark inside runs a little smaller to weigh the same.
+  const h = logoHeight(size, spec.aspect) * (spec.scale ?? 1) * (spec.plate ? 0.82 : 1);
+  const img = <Img src={panelAsset(spec.src)} style={{ display: "block", height: h * u, width: "auto", flex: "none" }} />;
+  // fit-content: the box hugs the mark, so a plate never stretches across its column.
+  return spec.plate ? (
+    <div style={{ display: "flex", width: "fit-content", flex: "none", alignSelf: "flex-start", background: PC.white, padding: `${h * 0.3 * u}px ${h * 0.42 * u}px`, ...style }}>{img}</div>
+  ) : (
+    <div style={{ display: "flex", width: "fit-content", flex: "none", alignItems: "center", ...style }}>{img}</div>
+  );
+};
+
+export type Framed = { kicker?: string; title?: string; source?: string; logo?: LogoSpec };
 
 /** Kicker label, condensed title, and a full-width hairline under both. */
-export const Header: React.FC<{ kicker?: string; title?: string; size?: number; align?: "left" | "center" }> = ({
+export const Header: React.FC<{ kicker?: string; title?: string; size?: number; align?: "left" | "center"; logo?: LogoSpec }> = ({
   kicker,
   title,
   size = 130,
   align = "left",
+  logo,
 }) => {
-  const { u } = usePanel();
+  const { u, wide } = usePanel();
   const p = useBuild(0, 1, 0.1, FADE + 1, 10);
   const rule = useBuild(0, 1, 0.2, FADE + 4, 18);
-  if (!kicker && !title) return null;
+  if (!kicker && !title && !logo) return null;
   return (
     <div style={{ textAlign: align }}>
       <div style={rise(p, u)}>
+        {logo ? <Logo logo={logo} size={wide ? 64 : 58} style={{ marginBottom: (kicker ? 20 : 26) * u }} /> : null}
         {kicker ? <Label>{kicker}</Label> : null}
         {title ? (
           <div
@@ -219,6 +253,7 @@ export const Panel: React.FC<Framed & { children: React.ReactNode; titleSize?: n
   kicker,
   title,
   source,
+  logo,
   children,
   titleSize,
   center = true,
@@ -240,7 +275,7 @@ export const Panel: React.FC<Framed & { children: React.ReactNode; titleSize?: n
           gap: 40 * u,
         }}
       >
-        <Header kicker={kicker} title={title} size={titleSize} />
+        <Header kicker={kicker} title={title} size={titleSize} logo={logo} />
         <div style={{ flex: center ? "none" : 1, minHeight: 0 }}>{children}</div>
       </div>
       <Footer source={source} />

@@ -49,6 +49,8 @@ FPS = Timebase(30, ntsc=True)
 # Premiere's tick rate, for the transitions' cutPointTicks.
 TICKS_PER_SECOND = 254016000000
 IMAGE_PROPS = ("image", "logo", "photo", "avatar")
+# Keys whose string values are local images to stage, at any depth (a LogoSpec is {"src": ...}).
+IMAGE_KEYS = IMAGE_PROPS + ("src", "logos", "labelLogo", "outletLogo", "orgLogo")
 
 
 def show(name: str) -> dict:
@@ -93,20 +95,30 @@ def frames_of(item: dict):
     return s, e
 
 
+def _stage_file(p: str) -> str:
+    if str(p).startswith(("http://", "https://", "data:", "_assets/")):
+        return p
+    src = Path(p)
+    digest = hashlib.sha1(src.read_bytes()).hexdigest()[:16]
+    STAGED_DIR.mkdir(parents=True, exist_ok=True)
+    dest = STAGED_DIR / f"{digest}{src.suffix.lower()}"
+    if not dest.exists():
+        shutil.copyfile(src, dest)
+    return f"_assets/{dest.name}"
+
+
 def _stage(props: dict) -> dict:
-    out = dict(props)
-    for key in IMAGE_PROPS:
-        p = props.get(key)
-        if not p or str(p).startswith(("http://", "https://", "data:", "_assets/")):
-            continue
-        src = Path(p)
-        digest = hashlib.sha1(src.read_bytes()).hexdigest()[:16]
-        STAGED_DIR.mkdir(parents=True, exist_ok=True)
-        dest = STAGED_DIR / f"{digest}{src.suffix.lower()}"
-        if not dest.exists():
-            shutil.copyfile(src, dest)
-        out[key] = f"_assets/{dest.name}"
-    return out
+    """Copy local images into the bundle, wherever they sit: top-level image props, and the
+    logos nested in points, steps, sides and facts ({"src": path, ...} or a list of them)."""
+    def walk(v, key=None):
+        if isinstance(v, dict):
+            return {k: walk(x, k) for k, x in v.items()}
+        if isinstance(v, list):
+            return [walk(x, key) for x in v]
+        if isinstance(v, str) and v and key in IMAGE_KEYS:
+            return _stage_file(v)
+        return v
+    return walk(props)
 
 
 def _shot_props(plan: dict, item: dict) -> dict:
