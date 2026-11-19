@@ -175,7 +175,16 @@ def start_ingest(project: Project, model_size: str = "large-v3",
                                     "message": "", "per_camera": per_camera,
                                     "diarization": merge_report}
             project.save()
-            return {"per_camera": per_camera, "diarization": merge_report}
+
+            # The search index, while the transcript is fresh — after "done" is
+            # on disk, so nothing here can hold an ingest open or fail it. A
+            # search builds the index on demand anyway.
+            search_index = _build_search_index(project)
+            project.ingest_state = {**project.ingest_state,
+                                    "search_index": search_index}
+            project.save()
+            return {"per_camera": per_camera, "diarization": merge_report,
+                    "search_index": search_index}
         except Exception as e:
             project.ingest_state = {"state": "error", "progress": 0.0,
                                     "message": str(e), "per_camera": per_camera}
@@ -183,6 +192,18 @@ def start_ingest(project: Project, model_size: str = "large-v3",
             raise
 
     return jobs.submit(run)
+
+
+def _build_search_index(project: Project) -> dict:
+    """Embed the transcript for ``semantic_search`` in a child process; report,
+    never raise. Bounded: a first-time model download on a slow line gives up
+    here and the first search picks it up."""
+    try:
+        from . import semantic
+        return semantic.run_out_of_process(project, build_only=True, timeout=600.0)
+    except Exception as e:                      # no model, no disk, no matter
+        return {"built": False, "error": f"{type(e).__name__}: {str(e)[:300]}",
+                "note": "semantic_search will build it on first use"}
 
 
 def _transcribe_out_of_process(audio_path: str, out_path: Path,

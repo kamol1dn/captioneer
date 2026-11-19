@@ -88,6 +88,35 @@ class Outro:
 
 
 @dataclass
+class Rules:
+    """A show's editing rules that are numbers, so a validator can hold them.
+
+    These used to live only as sentences in the show's RULES.md, where the next
+    session had to remember them. Each is a warning threshold, never an error,
+    and 0 means "this show has no such rule": a show.json with no ``rules``
+    block validates exactly as it did before this class existed.
+
+        "rules": {"min_shot_sec": 2.5, "min_segment_sec": 3.0,
+                  "card_hold": {"base_sec": 1.0, "per_word_sec": 0.35,
+                                "min_sec": 2.5}}
+    """
+    min_shot_sec: float = 0.0        # a shot shorter than this reads as too fast
+    min_segment_sec: float = 0.0     # a kept range shorter than this is a micro-cut
+    card_base_sec: float = 0.0       # reading time: base + per_word * words,
+    card_per_word_sec: float = 0.0   # and never under card_min_sec
+    card_min_sec: float = 0.0
+
+    @property
+    def checks_cards(self) -> bool:
+        return bool(self.card_base_sec or self.card_per_word_sec or self.card_min_sec)
+
+    def card_hold(self, words: int) -> float:
+        """Seconds a card with this many words has to stay up to be read."""
+        return max(self.card_min_sec,
+                   self.card_base_sec + self.card_per_word_sec * max(0, words))
+
+
+@dataclass
 class Show:
     id: str = ""
     name: str = ""
@@ -95,6 +124,7 @@ class Show:
     transitions: Dict[str, TransitionAsset] = field(default_factory=dict)
     default_transition: str = ""
     outro: Optional[Outro] = None
+    rules: Rules = field(default_factory=Rules)
 
     def transition(self, key: str = "") -> Optional[TransitionAsset]:
         """The named asset, or the show's default when ``key`` is empty."""
@@ -153,12 +183,23 @@ def parse(d: dict, base: Optional[Path] = None, show_id: str = "") -> Show:
         outro = Outro(template=o.get("template", ""), props=o.get("props") or {},
                       hold=int(o.get("hold", 0)), scrim=float(o.get("scrim", 0.0)))
 
+    r = d.get("rules") or {}
+    hold = r.get("card_hold") or {}
+    rules = Rules(
+        min_shot_sec=float(r.get("min_shot_sec", 0.0)),
+        min_segment_sec=float(r.get("min_segment_sec", 0.0)),
+        card_base_sec=float(hold.get("base_sec", 0.0)),
+        card_per_word_sec=float(hold.get("per_word_sec", 0.0)),
+        card_min_sec=float(hold.get("min_sec", 0.0)),
+    )
+
     return Show(
         id=show_id or d.get("id", ""), name=d.get("name", ""),
         graphics=d.get("graphics", "default"),
         transitions=transitions,
         default_transition=d.get("default_transition", ""),
         outro=outro,
+        rules=rules,
     )
 
 

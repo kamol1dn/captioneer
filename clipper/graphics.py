@@ -16,6 +16,7 @@ never passed in.
 """
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -223,6 +224,83 @@ def hook_conflicts(edl: EDL) -> List[str]:
     return out
 
 
+# Prop keys that hold a file, a URL or a setting rather than words on screen.
+_NOT_TEXT_KEYS = {"image", "logo", "photo", "avatar", "src", "logos", "labelLogo",
+                  "outletLogo", "orgLogo", "position", "align", "color", "accent",
+                  "url", "logoKey", "style", "theme", "variant", "layout"}
+
+
+def on_screen_text(props) -> List[str]:
+    """The strings a rendered graphic puts in front of the viewer, in order.
+
+    Every string in its props except the ones that are files, URLs or settings,
+    with ``*emphasis*`` marks off. Numeric ``value`` props (a Stat's figure)
+    come back as text.
+    """
+    out: List[str] = []
+
+    def walk(v, key=None):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                walk(x, k)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x, key)
+        elif key in _NOT_TEXT_KEYS:
+            return
+        elif isinstance(v, str):
+            t = v.strip()
+            if (not t or t.startswith(("http://", "https://", "#", "_assets/"))
+                    or re.match(r"^[A-Za-z]:[\\/]", t) or t.startswith("/")
+                    or re.fullmatch(r"[a-z]+\d+", t)):      # a slot key: "inline1"
+                return
+            out.append(" ".join(t.replace("*", " ").split()))
+        elif key == "value" and isinstance(v, (int, float)) and not isinstance(v, bool):
+            out.append(f"{v:g}")
+
+    walk(props or {})
+    return out
+
+
+def on_screen_words(props) -> int:
+    """How many words a rendered graphic asks the viewer to read: a number is
+    one word ("$177M"), punctuation on its own is none."""
+    return sum(1 for t in on_screen_text(props) for w in t.split()
+               if any(c.isalnum() for c in w))
+
+
+def short_holds(edl: EDL, rules) -> List[str]:
+    """Warnings for rendered cards that leave before they can be read.
+
+    The show's rule (``clipper.show.Rules.card_hold``): a base plus so long per
+    word, and never under a floor. OTG's came from a batch of reels whose cards
+    "popup really fast, hard to fathom what is going on"; the fix was a sentence
+    in RULES.md until this check. A show that sets no card rule gets nothing.
+    The hook is left out: it is read in the scroll-or-stay window and has its
+    own ceiling (``HOOK_MAX_SEC``).
+    """
+    if rules is None or not getattr(rules, "checks_cards", False):
+        return []
+    out = []
+    fps = float(edl.timebase.fps)
+    for clip in edl.clips:
+        for b in clip.broll:
+            if not b.graphic:
+                continue
+            try:
+                _, frames = broll_frames(clip, edl.timebase, b)
+            except ValueError:
+                continue
+            words = on_screen_words(b.graphic.get("props"))
+            need = rules.card_hold(words)
+            secs = frames / fps
+            if secs < need - 0.05:
+                out.append(f"clip {clip.id}: {b.graphic.get('template', b.kind)} "
+                           f"{b.id!r} holds {secs:.1f}s for {words} word(s); this "
+                           f"show wants {need:.1f}s — lengthen it or say less")
+    return out
+
+
 def stale_graphics(edl: EDL) -> List[str]:
     """Warnings for rendered graphics whose entry has since changed length.
 
@@ -382,8 +460,29 @@ def plan_outro(edl: EDL, show, out_dir: Path) -> Tuple[List[Job], List[str]]:
                 still=out_dir / "outro.still.png")], []
 
 
-def render(jobs: List[Job], edl: EDL, timeout: float = 1800) -> List[dict]:
+def check_reel_frame(edl: EDL, allow_landscape: bool = False) -> None:
+    """Refuse to render reel graphics into a landscape frame.
+
+    A project made from the raw horizontal master copies its 3840x2160 into the
+    EDL, and every card, hook and tail card then renders landscape without a
+    word of complaint (OTG EP24, reels 11 and 14: a render pass each). Reel
+    graphics are vertical by design — the safe zones in ``graphics/src/theme``
+    are — so this is an error with a named way out rather than a warning.
+    """
+    w, h = edl.frame_size
+    if w > h and not allow_landscape:
+        raise ValueError(
+            f"the EDL's frame is {w}x{h} (landscape), so these graphics would "
+            f"render landscape. For vertical reels cut from a horizontal master, "
+            f"fix it once with set_project_defaults(frame_size=[1440, 2560]) "
+            f"(or the size your reels deliver at). Pass allow_landscape=True "
+            f"only if a landscape graphic is really what you want.")
+
+
+def render(jobs: List[Job], edl: EDL, timeout: float = 1800,
+           allow_landscape: bool = False) -> List[dict]:
     """Render a batch through ``graphics/render.mjs``; one result per job."""
+    check_reel_frame(edl, allow_landscape)
     ensure_installed()
     w, h = edl.frame_size
     spec = {"jobs": [{

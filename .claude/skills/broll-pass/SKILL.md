@@ -85,8 +85,12 @@ which whooshes you can place and whether reels end on a tail card, so read it
 before planning anything, and call `list_graphic_templates(project_id)` rather
 than the bare form, which only ever returns the engine's default set. Then read
 `shows/<show>/RULES.md`: it says what this client's reels look like, how dense
-the graphics run and what they must never do, and it overrides the general
-guidance below wherever the two disagree.
+the graphics run, whether a reel opens on a hook and what they must never do.
+**Density, pacing and hooks are the show's decisions, not this skill's**: one
+client wants a brief that argues with data, another wants a card only when a
+speaker names something the viewer will not know. This skill is how to place
+things well once RULES.md has said how many, and RULES.md wins wherever the two
+disagree.
 
 A project with no show set gets the default set and no dressing. If the reels
 are clearly one show's and the project says otherwise, fix it once with
@@ -171,9 +175,12 @@ where most of it gets satisfied:
 > what is being discussed, why it matters, and the key point.
 
 A clip that leans on context the audio never supplies is exactly what this pass
-fixes, and fixing it visually is **the user's preferred solution** — it keeps the
-cut tight and the hook early instead of spending four seconds of runtime on
-setup. So:
+fixes, and fixing it visually is often the better solution — it keeps the cut
+tight and the hook early instead of spending four seconds of runtime on setup.
+`cold_read(project_id)` shows each clip as a stranger gets it, cards included;
+give it to a fresh subagent before and after dressing a clip that carried a
+`note`, and the note is answered when the reader can say what is being
+discussed. So:
 
 - **Establish what the audio assumes.** A company named without saying what it
   does, a story referred to as already known, a number with no scale — these are
@@ -186,27 +193,29 @@ setup. So:
 - **Leave the reaction alone.** When the value of a moment is a face — a laugh, a
   pause, someone being caught out — covering it with footage is a downgrade.
 
-## Rhythm — hook, then keep the screen moving
+## How much goes on a clip
 
-The user wants these used **often**. A short that is a talking head for 50
-seconds loses the scroll; the graphics are what keep it. Every clip follows the
-same shape:
+There is no default count. Read it from the show's RULES.md and plan to that:
+the same engine dresses a news show that wants its claims backed on screen and a
+conversation show that wants the faces left alone.
 
-1. **Hook** — 0 to ~3s, always (see "Hooks" below).
-2. **Then a visual beat every 5-8 seconds** until the end: a card, a
-   sticker, a full-screen frame, or footage. For a 45-60s clip that is **hook +
-   6-8 placements**, with **two or three full-screen frames** (a Website to
-   establish the story, then wherever the audio lists, compares, quotes or
-   sequences anything). EP19's first import at hook + 1-3 cards read as empty
-   to the user; this density is the corrected bar.
-3. **The first beat lands soon after the hook** — often the lower third for
-   whoever is speaking, or the context the hook raised.
+What holds for every show:
 
-What still holds: one new thing on screen at a time (don't open a card while
-another is up unless one is footage underneath), don't cover a reaction, and
-every placement says something the viewer benefits from reading. Density comes
-from finding more of those, not from decoration — an empty stretch usually has
-a number, a name, a claim or a list in it that deserves a card.
+- **One new thing on screen at a time.** Don't open a card while another is up,
+  unless one is footage underneath.
+- **A card stays long enough to be read.** A show that sets `rules.card_hold`
+  in its `show.json` (a base, so long per word, and a floor) gets a warning on
+  every graphics edit for a card that leaves early: "holds 4.4s for 12 words;
+  this show wants 5.2s". Look at each one: lengthen the entry or cut the words,
+  or say why it stands. With no rule set, about one second per four words plus one for the
+  entrance, and never under 2.5 s.
+- **The face gets real time between cards.** Back-to-back full-screen frames
+  mean the speaker is barely in their own clip.
+- **Every placement says something the viewer benefits from reading.** Density
+  comes from finding those (a number, a name, a claim, a list), never from
+  decoration. When a stretch has nothing worth putting on screen, leave it on
+  the face and say why.
+- **Don't cover a reaction.**
 
 ## Where things go on the frame
 
@@ -350,8 +359,9 @@ What the checks from the first real run taught:
 - **Position is the editor's call** — cards land low by default and the user
   moves them per shot. What the checks are for is content: an overflowing line,
   a wrong number, a card that says too much.
-- **Length is reading time.** About one second per four words on the card plus a
-  second for the entrance; under 2.5s nothing gets read, over 5s it is wallpaper.
+- **Length is reading time.** The show's `rules.card_hold` when it has one (the
+  warning names the seconds); otherwise about one second per four words plus a
+  second for the entrance. Under 2.5s nothing gets read.
 - **Words on a card should be fewer than the words being spoken over it.** It
   reinforces the audio; it is not a second script.
 - Write props in the language of the clip. Check a render of any Uzbek
@@ -376,13 +386,13 @@ Build it on `Card`/`Band`/`useEnterExit` (cards) or `FullFrame`/`useStagger`
 the manifest to `"card"` or `"full"`. Worth it when a graphic will recur across
 episodes; a one-off is better as a marker for the editor.
 
-## Hooks — every clip opens with one
+## Hooks — when the show uses them
 
-The first 2-3 seconds of each short carry a hook title: the line a scrolling
-viewer reads before deciding to stay. The user edits these shorts themselves and
-used to build this card by hand in Essential Graphics on every clip — so it is
-now part of this pass, **one per clip, done first**, before anything else is
-placed.
+A hook title is the line a scrolling viewer reads in the first 2-3 seconds
+before deciding to stay. Whether a show's reels open on one is in its RULES.md:
+some want one on every clip, some want the shape of each reel to differ and a
+hook only where it earns it. Where the show uses them, do them **first**,
+before anything else is placed.
 
 ```
 set_clip_hook(project_id, clip_id, text, seconds=3.0)
@@ -401,8 +411,7 @@ Writing it:
 - **One phrase in `*asterisks*`** goes on the yellow highlighter and lands last.
   Pick the words that make it a hook — the number, the twist, the verdict.
 - It must be **true to the clip** and land in the clip's own audio. A hook the
-  short doesn't pay off is clickbait, and the user's audience is people who care
-  about fintech news.
+  short doesn't pay off is clickbait.
 - The wrap balances itself; a newline in `text` forces a break when it still
   splits a thought badly.
 - **Propose all the hook lines to the user as a list before rendering.** They
@@ -485,6 +494,11 @@ office exterior, 3s"` is useful and `"visual for this bit"` is not.
   across in Premiere; say so when a horizontal shot's subject is off-centre.
 - **Rendered graphics are ~40 MB per 3 seconds** at 1440x2560 (ProRes 4444, like
   the captions). They live in the project's `graphics/` folder next to `captions/`.
+- **A landscape EDL frame is refused.** A project made from the raw horizontal
+  master copies its 3840x2160 into the EDL, and reel graphics would render
+  landscape. `render_graphics`, `render_hooks` and `render_outro` stop with the
+  fix: `set_project_defaults(project_id, frame_size=[1440, 2560])` (the size
+  the reels deliver at). `allow_landscape=True` is for the rare real case.
 - **First render on a new machine downloads a headless Chrome** (~110 MB, once)
   and needs `npm install` in `graphics/`. `render_graphics` says so if missing.
 - **Re-exporting after the user has imported** duplicates sequences in their
@@ -505,7 +519,9 @@ office exterior, 3s"` is useful and `"visual for this bit"` is not.
 ## Judgment
 
 Propose a full plan per clip and explain the picks briefly rather than asking
-about each placement. Aim for the rhythm above — **hook, then a beat every 5-8
-seconds** — because the user has asked for more graphics, not fewer. Every beat
-still has to earn its place by saying something; when a stretch genuinely has
-nothing worth putting on screen, leave it on the face and say why.
+about each placement. Plan to the density the show's RULES.md asks for, and let
+every beat earn its place by saying something; when a stretch genuinely has
+nothing worth putting on screen, leave it on the face and say why. Read the
+validator's warnings before handing over and account for each: a card that
+cannot be read in its time and a card that starts under the hook are both
+things the tools already told you.

@@ -476,7 +476,8 @@ def broll_segment_span(segs, start: float, end: float):
 
 def validate(edl: EDL, camera_ids: List[str],
              master_duration: Optional[float] = None,
-             video_camera_ids: Optional[List[str]] = None) -> dict:
+             video_camera_ids: Optional[List[str]] = None,
+             rules=None) -> dict:
     """Check an EDL for anything that would produce a broken or ugly export.
 
     Errors block export; warnings don't. The split matters — the agent should be
@@ -485,7 +486,13 @@ def validate(edl: EDL, camera_ids: List[str],
     ``video_camera_ids`` narrows which cameras may carry *picture*; audio-only
     sources are valid to pin audio to but cannot be cut to. Defaults to
     ``camera_ids``, so callers that predate audio-only sources are unaffected.
+
+    ``rules`` is the show's ``clipper.show.Rules``: its pacing floors become
+    warnings on top of the engine's own glitch floors. None, or a show that
+    sets none, adds nothing.
     """
+    show_min_shot = float(getattr(rules, "min_shot_sec", 0.0) or 0.0)
+    show_min_seg = float(getattr(rules, "min_segment_sec", 0.0) or 0.0)
     errors: List[str] = []
     warnings: List[str] = []
     with_video = set(camera_ids if video_camera_ids is None else video_camera_ids)
@@ -522,6 +529,7 @@ def validate(edl: EDL, camera_ids: List[str],
             warnings.append(f"{tag}: segments were out of order (sorted on compile)")
 
         prev = None
+        short_segs = set()      # already reported; not repeated as a short shot
         for s in segs:
             if s.end <= s.start:
                 errors.append(f"{tag}: segment {s.start:.2f}-{s.end:.2f} is empty "
@@ -534,6 +542,12 @@ def validate(edl: EDL, camera_ids: List[str],
             if s.duration < MIN_SEGMENT_SEC:
                 warnings.append(f"{tag}: segment at {s.start:.2f}s is only "
                                 f"{s.duration:.2f}s")
+            elif s.duration < show_min_seg - 1e-6:
+                short_segs.add((round(s.start, 6), round(s.end, 6)))
+                warnings.append(f"{tag}: segment at {s.start:.2f}s is "
+                                f"{s.duration:.2f}s, under this show's "
+                                f"{show_min_seg:g}s — leave a short filler in "
+                                f"rather than adding a join")
             prev = s
 
         for c in clip.camera_cuts:
@@ -544,10 +558,23 @@ def validate(edl: EDL, camera_ids: List[str],
                 errors.append(f"{tag}: camera cut at {c.at:.2f}s points at "
                               f"{c.camera!r}, which has no video stream")
 
-        for shot_start, shot_end, cam in iter_shots(clip, edl.default_camera):
-            if shot_end - shot_start < MIN_SHOT_SEC:
-                warnings.append(f"{tag}: {shot_end - shot_start:.2f}s shot on "
+        shots = list(iter_shots(clip, edl.default_camera))
+        for n, (shot_start, shot_end, cam) in enumerate(shots):
+            length = shot_end - shot_start
+            if length < MIN_SHOT_SEC:
+                warnings.append(f"{tag}: {length:.2f}s shot on "
                                 f"cam {cam} at {shot_start:.2f}s reads as a glitch")
+            elif (length < show_min_shot - 1e-6
+                  and (round(shot_start, 6), round(shot_end, 6)) not in short_segs):
+                # A short shot between two other cameras is a quick reply; one
+                # that shares a camera with its neighbour is a trim's leftover.
+                beside = [shots[k][2] for k in (n - 1, n + 1) if 0 <= k < len(shots)]
+                why = ("a piece left by a trim — merge it or leave the filler in"
+                       if cam in beside else
+                       "fine only on a real speaker handover")
+                warnings.append(f"{tag}: {length:.2f}s shot on cam {cam} at "
+                                f"{shot_start:.2f}s is under this show's "
+                                f"{show_min_shot:g}s ({why})")
 
         t_ids = set()
         for t in clip.transitions:

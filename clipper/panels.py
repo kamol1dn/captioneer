@@ -26,8 +26,12 @@ a ``shot``; its image size and the page rectangles of each marked phrase come
 from the shot's JSON, mark times are given in timeline seconds (``at_s``), and
 the scroll is worked out so every mark is in view when it draws.
 
+    python -m clipper.panels lint plan.json      # capacity and reveal timing, no render
     python -m clipper.panels render plan.json [--only n01,n02] [--checks]
     python -m clipper.panels xml plan.json [more_plans.json ...]
+
+``lint`` also runs before every other command and prints its warnings; they
+never block a render.
 """
 import argparse
 import hashlib
@@ -87,6 +91,62 @@ def load(plan_path) -> dict:
         raise ValueError("the plan names no show; add \"show\": \"<id>\" (its layouts are shows/<id>/longform.json)")
     plan["_show"] = show(plan["show"])
     return plan
+
+
+def lint(plan: dict) -> List[str]:
+    """Warnings for panels that render without error and still come out wrong.
+
+    Nothing in a panel template guards its own content: past the pane's height
+    it is clipped, and a reveal panel shows a bare title until its first cue.
+    Both were found on finished stills, after the render. The limits are the
+    show's, in its ``longform.json``, and a show that sets none gets nothing:
+
+        "checks": {"reveal_lead_max_sec": 6},
+        "layouts": {"news": {..., "limits": {"PPoints": {"points": 3},
+                                             "PFlow": {"steps": 3}}}}
+
+    ``limits`` is {template: {list prop: most items the pane holds}}.
+    """
+    cfg = plan["_show"]
+    lead_max = float((cfg.get("checks") or {}).get("reveal_lead_max_sec") or 0)
+    out: List[str] = []
+    seen = set()
+    for item in plan.get("items", []):
+        iid = item.get("id", "?")
+        # A render is named <id>_<layout>, its check still just <id>.
+        if (iid, item.get("layout")) in seen:
+            out.append(f"{iid}: this id is used twice on the {item.get('layout')} "
+                       f"layout; the second render overwrites the first")
+        elif iid in {i for i, _ in seen}:
+            out.append(f"{iid}: this id is used on two layouts; their check "
+                       f"stills share a name, so only one survives")
+        seen.add((iid, item.get("layout")))
+        lay = cfg["layouts"].get(item.get("layout"))
+        if lay is None:
+            out.append(f"{iid}: layout {item.get('layout')!r} is not one of "
+                       f"{sorted(cfg['layouts'])}")
+            continue
+        if item.get("end", 0) <= item.get("start", 0):
+            out.append(f"{iid}: ends at or before it starts")
+        props = item.get("props") or {}
+        for key, most in ((lay.get("limits") or {}).get(item.get("template")) or {}).items():
+            have = props.get(key)
+            if isinstance(have, list) and len(have) > int(most):
+                out.append(f"{iid}: {item['template']} has {len(have)} {key} but "
+                           f"the {item['layout']} pane holds {most}; the rest "
+                           f"is clipped. Split it or move it to a roomier pane")
+        cues = [t for t in (item.get("reveal_s") or []) if t is not None]
+        if cues:
+            first = min(cues) - item["start"]
+            if lead_max and first > lead_max + 1e-6:
+                out.append(f"{iid}: bare title for {first:.1f}s before the first "
+                           f"reveal (this show allows {lead_max:g}s); start it "
+                           f"at {min(cues) - lead_max:.1f} or later")
+            late = [t for t in cues if t >= item["end"] - 1e-6]
+            if late:
+                out.append(f"{iid}: {len(late)} reveal(s) at or after the panel "
+                           f"ends ({item['end']:.1f}); they never show")
+    return out
 
 
 def frames_of(item: dict):
@@ -611,7 +671,7 @@ def write_xml(plan: dict, out_path: Optional[Path] = None) -> Path:
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(prog="python -m clipper.panels")
-    ap.add_argument("cmd", choices=["render", "stills", "xml", "checks"])
+    ap.add_argument("cmd", choices=["render", "stills", "xml", "checks", "lint"])
     ap.add_argument("plan", nargs="+", help="one or more plan files; items are merged")
     ap.add_argument("--only", default=None, help="comma-separated item ids")
     ap.add_argument("--checks", action="store_true", help="after render, composite check images")
@@ -620,6 +680,14 @@ def main():
     for extra in a.plan[1:]:
         plan["items"] += load(extra)["items"]
     only = a.only.split(",") if a.only else None
+    # Content the pane can't hold, and panels that sit on a bare title: said
+    # before a render, not found on its stills afterwards.
+    problems = lint(plan)
+    for w in problems:
+        print("warning: " + w, file=sys.stderr if a.cmd != "lint" else sys.stdout, flush=True)
+    if a.cmd == "lint":
+        print(f"{len(problems)} warning(s) across {len(plan['items'])} panel(s)")
+        return
     if a.cmd == "xml":
         print(write_xml(plan))
         return

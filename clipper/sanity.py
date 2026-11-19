@@ -87,6 +87,10 @@ def check_clip(master_words: List[Word], clip, precise: bool = False,
     # Sentence logic reads words; a filler before a cut is not an unfinished
     # sentence, and one after it is not the next sentence's opening word.
     ordered = [w for w in timed if not is_filler(w.text)]
+    # "Opens in lower case" only means "mid-sentence" in a transcript that
+    # capitalises its sentences. Kotib writes Uzbek all in lower case, and there
+    # the test called nearly every clean join a fragment (8 of 9 on one episode).
+    cased = any((w.text or "").strip()[:1].isupper() for w in ordered[:4000])
     if precise:
         issues.extend(_boundary_issues(timed, segments, tb))
 
@@ -138,7 +142,7 @@ def check_clip(master_words: List[Word], clip, precise: bool = False,
             if prev_last is not None and ends_sentence(prev_last):
                 head = (kept[0].text or "").strip()
                 fragment = (_bare(head) in _CONTINUATION
-                            or (head[:1].islower() if head else False))
+                            or (cased and head[:1].islower() if head else False))
                 if fragment:
                     issues.append({
                         "kind": "orphan_open", "where": f"segment {i + 1}",

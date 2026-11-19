@@ -193,10 +193,105 @@ def format_transcript(utterances: List[Utterance],
     }
 
 
+# A sentence ends here; what follows is where a thought starts.
+_SENT_END = re.compile(r"[.!?…][\"')\]]*\s+")
+_NUMBER = re.compile(r"[$£€]?\d[\d,.]*(?:%|[kKmMbBtT]n?\b|x\b|st\b|nd\b|rd\b|th\b|s\b)?")
+# Capitalised words that are grammar, not names.
+_NOT_NAMES = {"I", "I'm", "I've", "I'll", "I'd", "OK", "Okay", "Yeah", "Yes", "No",
+              "So", "And", "But", "The", "A", "An", "It", "It's", "We", "You",
+              "They", "He", "She", "This", "That", "There", "What", "Why", "How",
+              "When", "Where", "Who", "Which", "If", "Because", "Well", "Right",
+              "Like", "Now", "Then", "Or", "In", "On", "At", "For", "To", "Of",
+              "Is", "Are", "Do", "Does", "Did", "Can", "Could", "Would", "Should",
+              "Let", "Let's", "My", "Our", "Your", "Their", "Its", "As", "Also",
+              "Actually", "Basically", "Exactly", "Sure", "Thanks", "Thank",
+              "Hello", "Hi", "Mhm", "Hmm", "Oh", "Um", "Uh", "Wow", "Not", "One",
+              "Maybe", "Just", "Even", "Some", "Many", "Most", "All", "Every",
+              "These", "Those", "Here", "From", "With", "By", "Was", "Were", "Have",
+              "Has", "Had", "Will", "Be", "Been", "Absolutely", "Definitely",
+              "Obviously", "Especially", "Whereas", "Whether", "While", "Since"}
+
+
+def _tokens(text: str):
+    """(word, opens a sentence) for each word, punctuation and possessive off."""
+    opens = True
+    for tok in _FILLER_RUN.sub(" ", text).split():
+        w = re.sub(r"['’]s$", "", tok.strip(".,!?;:()[]\"…—–-"))
+        if w:
+            yield w, opens
+        opens = bool(re.search(r"[.!?…][\"')\]]*$", tok))
+
+
+def known_names(utterances: List[Utterance]) -> set:
+    """Words the transcript capitalises in the middle of a sentence.
+
+    A capital at a sentence start says nothing ("Cases of Nubank..."); one in
+    the middle marks a name. Collected once over the whole transcript, so a name
+    is still tagged where it happens to open a sentence ("Stripe did...").
+    """
+    names = set()
+    for u in utterances:
+        for w, opens in _tokens(u.text):
+            if (not opens and len(w) > 1 and w[0].isupper()
+                    and w not in _NOT_NAMES and not w[0].isdigit()):
+                names.add(w)
+    return names
+
+
+def _signals(text: str, names_known: Optional[set] = None,
+             max_names: int = 3, max_numbers: int = 2) -> Tuple[List[str], List[str], bool]:
+    """(names, numbers, asks a question) said in a stretch of transcript.
+
+    What a clip is usually built on: a company or a person, a figure, a
+    question. Names come from ``known_names``, so a transcript written all in
+    lower case (Kotib's Uzbek) yields none; numbers need digits, which Kotib
+    does not write either. Both come back empty there rather than wrong.
+    """
+    clean = _FILLER_RUN.sub(" ", text)
+    names: List[str] = []
+    numbers: List[str] = []
+    for m in _NUMBER.finditer(clean):
+        n = m.group(0).rstrip(".,")
+        if n and n not in numbers:
+            numbers.append(n)
+    for w, opens in _tokens(text):
+        is_name = (w in names_known) if names_known is not None else (
+            not opens and len(w) > 1 and w[0].isupper() and w not in _NOT_NAMES)
+        if is_name and w not in names:
+            names.append(w)
+    return names[:max_names], numbers[:max_numbers], "?" in clean
+
+
+def _snippet(text: str, limit: int = 60) -> str:
+    """The stretch from its first sentence start, so it reads as a thought.
+
+    Utterances split on pauses, not on sentences, so a bucket's first words are
+    usually the tail of the last one ("tool went down from 4th to 7th...").
+    Falls back to the opening words when no sentence starts inside.
+    """
+    clean = _FILLER_RUN.sub(" ", text).strip()
+    m = _SENT_END.search(clean)
+    if m and len(clean) - m.end() >= 20 and m.end() <= len(clean) * 0.6:
+        clean = clean[m.end():]
+    return clean if len(clean) <= limit else clean[:limit - 3].rstrip() + "..."
+
+
 def build_outline(utterances: List[Utterance], envelopes: Dict[str, dict],
                   bucket_sec: float = 20.0,
-                  start: float = 0.0, end: Optional[float] = None) -> str:
-    """One line per bucket: dominant camera, utterance count, a text snippet.
+                  start: float = 0.0, end: Optional[float] = None,
+                  signals: bool = True) -> str:
+    """One line per bucket: who talks, how many utterances, a snippet, and what
+    the stretch is hung on.
+
+        10:40-11:00  guest  5utt  "But these outages happen to everyone..."  [Nubank, Figment]
+        12:00-12:20  sam>guest  3utt  "How do you price that risk?"  [$40M | ?]
+
+    ``a>b`` is a handover inside the bucket, in the order they speak: an
+    exchange, which is where a question-and-answer clip lives. The bracket
+    holds up to three names and two numbers said there, and ``?`` when a
+    question is asked. The snippet starts at the first sentence that begins in
+    the bucket rather than at the tail of the previous one. ``signals=False``
+    gives the bare line.
 
     Buckets with no speech collapse to a single ``silence`` line instead of one
     per empty bucket — a 20-minute Q&A pause shouldn't cost 60 outline lines.
@@ -207,6 +302,7 @@ def build_outline(utterances: List[Utterance], envelopes: Dict[str, dict],
     lines: List[str] = []
     t = start
     silence_run_start = None
+    names_known = known_names(utterances) if signals else set()
 
     while t < end:
         b_end = min(t + bucket_sec, end)
@@ -218,18 +314,32 @@ def build_outline(utterances: List[Utterance], envelopes: Dict[str, dict],
             if silence_run_start is not None:
                 lines.append(f"{_fmt_t(silence_run_start)}-{_fmt_t(t)}  --  silence")
                 silence_run_start = None
+            # Text that belongs to this bucket: what starts in it. One long
+            # utterance spilling over from the last bucket would otherwise be
+            # every following line's snippet.
+            own = [u for u in in_bucket if u.start >= t - 1e-6] or in_bucket
             labelled = [u.speaker for u in in_bucket if u.speaker]
             if labelled:
-                # Whoever holds the most utterances in the bucket.
-                dom = max(set(labelled), key=labelled.count)
+                order: List[str] = []
+                for spk in labelled:
+                    if spk not in order:
+                        order.append(spk)
+                # Whoever holds the most utterances leads when nobody hands over.
+                dom = (">".join(order[:3]) if signals and len(order) > 1
+                       else max(set(labelled), key=labelled.count))
             else:
                 scores = energy_mod.speaker_scores(envelopes, t, b_end)
                 dom = max(scores, key=scores.get) if scores else "?"
-            snippet = in_bucket[0].text
-            if len(snippet) > 60:
-                snippet = snippet[:57] + "..."
-            lines.append(f"{_fmt_t(t)}-{_fmt_t(b_end)}  {dom}  "
-                        f"{len(in_bucket)}utt  \"{snippet}\"")
+            text = " ".join(u.text for u in own)
+            line = (f"{_fmt_t(t)}-{_fmt_t(b_end)}  {dom}  "
+                    f"{len(in_bucket)}utt  \"{_snippet(text)}\"")
+            if signals:
+                names, numbers, asks = _signals(text, names_known)
+                tags = " | ".join(x for x in (", ".join(names), ", ".join(numbers),
+                                              "?" if asks else "") if x)
+                if tags:
+                    line += f"  [{tags}]"
+            lines.append(line)
         t = b_end
 
     if silence_run_start is not None:

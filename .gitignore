@@ -13,6 +13,8 @@ venv/
 # Outputs and local data
 data/inputs/
 data/outputs/
+# Model weights fetched on first use (the transcript search embeddings)
+data/models/
 
 # User config/preset store (regenerated from built-in seeds on first run)
 preferences.json
