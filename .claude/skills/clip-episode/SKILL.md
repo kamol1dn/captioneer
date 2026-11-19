@@ -92,6 +92,17 @@ said which show, then read `shows/<id>/RULES.md` before anything else.** Its
 pass to `create_project`; never think about them again after that, every later
 tool reads them off the project. `list_shows` lists what exists.
 
+RULES.md is where the client's taste lives: how many clips, how fast the cuts,
+how dense the graphics, whether reels open on a hook, and where the cut goes
+next (see "Where the cut goes next" below). This skill is the mechanics. Where
+the two disagree, RULES.md wins. The show's numbers are also data the tools
+read, so you do not have to carry them:
+
+- `show.json` `rules`: pacing floors and card reading time. `set_edl`,
+  `validate_edl` and every graphics edit warn against them.
+- `names.json`: proper nouns the ASR keeps getting wrong. They arrive inside
+  the caption prompt, and `set_clip_captions` flags a known mishearing left in.
+
 `language` is not cosmetic. `"uz"` routes transcription to the Kotib Uzbek
 model with MMS forced alignment instead of the English verbatim model, selects
 the Uzbek section of `prompts.txt` (the `o‘`/`g‘` orthography and
@@ -107,10 +118,12 @@ auto-detect and render with the default preset. Fix with
 re-creating or hand-editing `project.json`. It doesn't re-transcribe: if the
 transcript itself was made under the wrong language, re-run `ingest`.
 
-Nothing else in the pipeline is language-specific. One caveat:
+Nothing else in the pipeline is language-specific. Two caveats:
 `check_segments`' dangling-word and filler heuristics are English word lists,
 so on a non-English show only its punctuation and gap checks fire. It says so
-in its own output; read the joins yourself there.
+in its own output; read the joins yourself there. And the outline's names and
+numbers need capitals and digits, which Kotib's Uzbek has neither of: find
+moments there with `semantic_search`.
 
 ## House defaults
 
@@ -204,8 +217,26 @@ and would win every bleed comparison. It stays registered as an audio-only
 source so it can still be pinned as the audio you hear.
 
 **3. Read the episode.** `get_outline` first — one line per ~20s bucket, the
-whole hour in ~2k tokens. Then `get_transcript(start, end)` on the promising
-stretches, and `search_transcript` when the user names a topic.
+whole hour in ~5k tokens:
+
+    10:40-11:00  guest  5utt  "But these outages happen to everyone..."  [Nubank, Figment]
+    12:00-12:20  sam>guest  3utt  "How do you price that risk?"  [$40M | ?]
+
+`a>b` is a handover inside the bucket (an exchange: where a question and its
+answer live). The bracket holds the names and numbers said there and `?` when a
+question is asked. Scan the brackets for stories: a company plus a figure plus a
+handover is a candidate before you have read a word of it. On an Uzbek episode
+the brackets are nearly empty (Kotib writes lower case and spells numbers out),
+so lean on the next tool instead.
+
+`semantic_search(project_id, "where they disagree about money")` jumps to a
+moment by what it is about: the `k` best ~20 s stretches, best first. Ask it the
+client's brief as questions ("a breaking news story with a number", "the guest
+explains why the deal failed", "a strong opinion about regulation") rather than
+paging the transcript, and ask in English even on an Uzbek episode. A hit is
+where to read, not a cut. `search_transcript` is for an exact word or name.
+
+Then `get_transcript(start, end)` on the promising stretches.
 
 Never pull the full transcript in one call. It's capped server-side; if
 `truncated` comes back, continue from `next_start`.
@@ -233,7 +264,18 @@ likely to leave a sliver of the dropped word.
 - 30–60s typically. Say so if a moment genuinely needs 90s.
 
 Cut filler and dead air by using **multiple segments** for one clip rather than
-one long take: keep 124.3–141.8 and 208.0–240.5, drop the tangent between.
+one long take: keep 124.3–141.8 and 208.0–240.5, drop the tangent between. How
+fine to trim is the show's call: a show that sets `rules.min_segment_sec` wants
+a short filler left in rather than one more join, and `set_edl` warns when a
+kept range or a shot falls under its floor.
+
+**Save what you weighed, not only what you cut.** `set_candidates(project_id,
+[...])` records every moment you considered: `{start, end, title, kind, status:
+picked | rejected | maybe, rank, what, why, point, needs, reason, clip_id}`. The
+EDL keeps the winners; this keeps the ranking and the six you dropped and why,
+so a re-cut after client notes, or the next session, starts from your reasoning
+instead of from the transcript. `get_candidates` reads it back: look there
+first on an episode someone has already been through.
 
 ### Every clip must stand alone
 
@@ -242,8 +284,16 @@ podcast: within the clip itself they must get *what is being discussed*, *why
 it matters*, and *the key point*. A clip that leans on context from the episode
 or a sibling clip has failed, however good the exchange is. Fewer clips is
 better than padding the count with ones that need context; report the
-shortfall. Clients add their own brief on top of this (OTG's producer, for
-instance, ranks timely news first); it is in their RULES.md.
+shortfall. Clients add their own brief on top of this (one ranks timely news
+ahead of evergreen points, for instance); it is in their RULES.md.
+
+**You cannot grade this yourself.** You read the hour, so you know the setup
+that fell in the trimmed gap. `cold_read(project_id)` returns each clip as a
+stranger gets it (the words heard, the hook, the text of each card, nothing
+else) with the brief's questions. Hand that text, and only that text, to a
+fresh subagent and compare its answers with what you cut the clip to say. Where
+it "cannot tell" what is being discussed, the clip needs its setup line back or
+a card that supplies it. Run it once the EDL is settled, before the rundown.
 
 Two ways to satisfy this, and the cut is only one of them:
 
@@ -278,7 +328,11 @@ narrates throughout — but verify that, don't assume it.
 
 - Cut to whoever is speaking. A wide gap (`A88 B09`) means confident; a narrow
   one (`A51 B47`) means crosstalk — hold the current angle rather than flipping.
-- Don't switch faster than ~2s. Sub-0.5s shots get flagged as glitches.
+- Don't switch faster than ~2s, or the show's `rules.min_shot_sec` when it
+  sets one (the validator names the number). Sub-0.5s shots get flagged as
+  glitches whatever the show. A short shot between two other cameras is a quick
+  reply and can be right; one that shares a camera with its neighbour is a
+  trim's leftover, and the warning says which.
 - A cut on the *incoming* speaker's first word reads better than one a beat late.
 - Use `get_energy(start, end)` for a finer look when the utterance average is
   ambiguous. It reports per camera; `by_speaker=True` asks who is talking
@@ -372,9 +426,9 @@ the class of defect that only exists once segments are concatenated:
 Read `mismatch` sceptically; ASR disagrees with itself on names and numbers, so
 a lone substitution is usually the recogniser wavering, not the cut. It costs an
 ffmpeg pass plus a Whisper pass per clip, so run it once the EDL is settled —
-but do run it. On Gashtak it re-transcribes through Kotib (the project's
-language again), which ignores `model_size` and so costs a full Uzbek pass per
-clip — slower, but the alternative is a diff against a transcript in the wrong
+but do run it. On an Uzbek project it re-transcribes through Kotib (the
+project's language again), which ignores `model_size` and so costs a full Uzbek
+pass per clip — slower, but the alternative is a diff against a transcript in the wrong
 language, which is worthless. Both defects it was built for shipped in ep12 and both read
 perfectly in the EDL.
 
@@ -416,9 +470,14 @@ audio track).
   duration.
 
 Beyond the prompt's rules, fix what the ASR misheard: proper nouns are what a
-viewer notices. Each show's RULES.md lists the names its episodes keep getting
-wrong. If a figure looks mis-transcribed, leave it out of the caption rather
-than burning in a wrong number.
+viewer notices. The names a show's episodes keep getting wrong are its
+`names.json`; they are already in the prompt you were handed, and
+`set_clip_captions` returns `name_flags` for any known mishearing still in the
+words. A flag is a question, never a replacement: an entry marked ambiguous
+("VISA" heard for Wise, when Visa is a real company) is only ever a note. Add a
+name to the file when a new one keeps coming back wrong. If a figure looks
+mis-transcribed, leave it out of the caption rather than burning in a wrong
+number.
 
 Polish every clip first, then render them all at once with
 `render_all_captions(project_id)` — the project's preset is used automatically
@@ -436,6 +495,18 @@ remapped onto the clip's program time, frame-exact against picture.
 
 **10. Export.** `export_xml(project_id)` writes one XML with every clip as its
 own sequence. Tell the user: File > Import in Premiere.
+
+### Where the cut goes next
+
+Two finishing routes exist, and the show's RULES.md says which it uses:
+
+- **Premiere** (this skill's default): `export_xml`, then the `broll-pass`
+  skill, then the editor finishes by hand.
+- **Rendered end to end**: a show whose reels are framed, graphiced and
+  rendered by the sibling renderer (`reel-studio`, beside this repo; start at
+  its `CLAUDE.md`) takes this EDL, its captions and its rendered graphics as
+  input. Steps 1-9 are the same; the XML is optional there, and everything
+  below about tracks and toggles describes the Premiere route only.
 
 **Then stop, and offer the b-roll pass.** Graphics, footage and on-screen
 context are a separate skill — `broll-pass` — run in a **fresh session** over

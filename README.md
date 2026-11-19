@@ -23,7 +23,8 @@ Premiere as ordinary clips, tracks and sequences that can be changed by hand.
 
 Claude Code drives the clipper and Skleyka through their MCP servers
 (`.mcp.json`), following the skills in `.claude/skills/` (`clip-episode`,
-`broll-pass`).
+`broll-pass`, `longform-panels`, `skleyka-longform`). `CLAUDE.md` is the map:
+which route a request takes and what to read first.
 
 ## How it is organised
 
@@ -35,12 +36,14 @@ captioneer/                 this repo: the engine, public
   caption_engine/ clipper/ graphics/ longform/ skleyka/ long_captions/
   shows/                    the client tier, gitignored (see shows/README.md)
     <show>/                 one folder per client, normally its own private repo
-      show.json             reel dressing: graphics family, whooshes, outro card
+      show.json             reel dressing (graphics family, whooshes, outro card) and its
+                            numeric rules: shortest shot, card reading time
       captions.json         the show's caption presets
       templates.json        its own graphic templates...
       graphics/             ...and their Remotion components
       fonts/                its licensed faces
-      longform.json         its long-form layouts
+      longform.json         its long-form layouts, and the pane limits the panel lint checks
+      names.json            proper nouns its transcripts get wrong (caption prompt + flags)
       RULES.md              how this client's episodes are edited
 
 <episode folder>/           next to the episode's Premiere project

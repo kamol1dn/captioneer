@@ -23,7 +23,27 @@ from pathlib import Path  # noqa: E402
 
 from . import angles, audio, bake, bridge, explain, frames, fx, mgt, occupancy, overlays, preview, render, samples, timeline, transcript  # noqa: E402
 
-mcp = FastMCP("skleyka")
+INSTRUCTIONS = """A live bridge into the user's Premiere project for long-form episodes: read the multicam edit, transcribe it, place graphics, sounds and baked cards above the cut. The `skleyka-longform` skill is the procedure.
+
+Call bridge_status first. Read shows/<id>/RULES.md and the handoff it points to before planning, and place nothing until the user has agreed to the plan.
+
+Skleyka writes only to its own `SKL` lanes and clips, and to the multicam edit through set_angle / move_switch; everything else is read-only. Never run transcribe_program and analyze_frames together (they share the GPU with Premiere). A re-render needs a new file name plus replace_overlay. An angle switch must not turn a trim into a jump or leave a sliver of the old angle."""
+
+def _make_server(name: str) -> FastMCP:
+    """FastMCP with server instructions where the installed `mcp` can carry them.
+
+    mcp 1.2 takes any keyword and drops it, so passing `instructions` there
+    would look wired up and send nothing. Newer releases name the parameter;
+    only then is it passed. Until the library is upgraded the same guidance
+    reaches a session through CLAUDE.md and the skills.
+    """
+    import inspect
+    if "instructions" in inspect.signature(FastMCP.__init__).parameters:
+        return FastMCP(name, instructions=INSTRUCTIONS)
+    return FastMCP(name)
+
+
+mcp = _make_server("skleyka")
 
 
 @mcp.tool()

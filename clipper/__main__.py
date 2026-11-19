@@ -133,6 +133,15 @@ def cmd_search(args):
     _out(transcript_mod.search(utterances, args.query, args.regex, args.max_hits))
 
 
+def cmd_semantic_search(args):
+    from . import semantic
+    project = _load(args.project_id)
+    if args.build:
+        _out(semantic.build(project, force=True))
+        return
+    _out(semantic.search(project, args.query, args.k))
+
+
 def cmd_words(args):
     project = _load(args.project_id)
     words = transcript_mod.master_words(project)
@@ -198,7 +207,8 @@ def cmd_get_edl(args):
     _out({"edl": edl.to_dict(),
          "validation": validate(edl, project.camera_ids,
                                 project.master_duration,
-                                project.video_camera_ids)})
+                                project.video_camera_ids,
+                      rules=project.show().rules)})
 
 
 def cmd_set_edl(args):
@@ -206,7 +216,8 @@ def cmd_set_edl(args):
     data = json.loads(open(args.file, encoding="utf-8").read())
     edl = EDL.from_dict(data)
     result = validate(edl, project.camera_ids, project.master_duration,
-                      project.video_camera_ids)
+                      project.video_camera_ids,
+                      rules=project.show().rules)
     if not result["ok"]:
         _out(result)
         sys.exit(1)
@@ -220,7 +231,8 @@ def cmd_validate_edl(args):
     if edl is None:
         sys.exit("no EDL saved")
     _out(validate(edl, project.camera_ids, project.master_duration,
-                  project.video_camera_ids))
+                  project.video_camera_ids,
+                      rules=project.show().rules))
 
 
 def cmd_export_xml(args):
@@ -229,7 +241,8 @@ def cmd_export_xml(args):
     if edl is None:
         sys.exit("no EDL saved")
     result = validate(edl, project.camera_ids, project.master_duration,
-                      project.video_camera_ids)
+                      project.video_camera_ids,
+                      rules=project.show().rules)
     if not result["ok"]:
         _out(result)
         sys.exit(1)
@@ -330,6 +343,13 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--regex", action="store_true")
     c.add_argument("--max-hits", type=int, default=30)
     c.set_defaults(func=cmd_search)
+
+    c = sub.add_parser("semantic-search", help="find a moment by what it is "
+                       "about (embeddings + keywords)")
+    c.add_argument("project_id"); c.add_argument("query", nargs="?", default="")
+    c.add_argument("-k", type=int, default=8)
+    c.add_argument("--build", action="store_true", help="(re)build the index only")
+    c.set_defaults(func=cmd_semantic_search)
 
     c = sub.add_parser("words"); c.add_argument("project_id")
     c.add_argument("--start", type=float, required=True)

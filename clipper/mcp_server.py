@@ -36,12 +36,16 @@ from typing import List, Optional  # noqa: E402
 
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
+from . import candidates as candidates_mod  # noqa: E402
 from . import captions as captions_mod  # noqa: E402
+from . import coldread as coldread_mod  # noqa: E402
+from . import names as names_mod  # noqa: E402
 from . import energy as energy_mod  # noqa: E402
 from . import graphics as graphics_mod  # noqa: E402
 from . import stock as stock_mod  # noqa: E402
 from . import paths  # noqa: E402
 from . import sanity as sanity_mod  # noqa: E402
+from . import semantic as semantic_mod  # noqa: E402
 from . import verify as verify_mod  # noqa: E402
 from . import ingest as ingest_mod  # noqa: E402
 from . import transcript as transcript_mod  # noqa: E402
@@ -58,7 +62,31 @@ from .xmeml import write_xmeml  # noqa: E402
 
 _warnings.filterwarnings("default")  # routed to stderr by the redirect above
 
-mcp = FastMCP("clipper-engine")
+INSTRUCTIONS = """Cuts short vertical clips from a long multicam episode and dresses them, from the transcript. The `clip-episode` and `broll-pass` skills are the procedures; follow them.
+
+Before anything: which show is this? Read shows/<id>/RULES.md (list_shows) and pass its language, caption_preset and show to create_project. The show's numeric rules (show.json `rules`), its names list (names.json) and its taste are applied or reported by these tools; RULES.md wins over any default here.
+
+Finding moments: get_outline (the map: names, numbers, `?`, handovers), then semantic_search (by what a moment is about, any language) or search_transcript (an exact word), then get_transcript and get_words on what looks good. Never page the whole transcript. Save what you weighed with set_candidates.
+
+Checking a cut, in this order: snap_to_silence on every boundary; set_edl; check_segments (does it read); verify_clip_audio (does it sound right); cold_read handed to a fresh reader (does it stand alone). All before captioning: a boundary moved afterwards makes the captions stale.
+
+Times in the EDL are master seconds, always. Warnings never block; read them. After code under clipper/ changes, these tools run the old code until the server restarts."""
+
+def _make_server(name: str) -> FastMCP:
+    """FastMCP with server instructions where the installed `mcp` can carry them.
+
+    mcp 1.2 takes any keyword and drops it, so passing `instructions` there
+    would look wired up and send nothing. Newer releases name the parameter;
+    only then is it passed. Until the library is upgraded the same guidance
+    reaches a session through CLAUDE.md and the skills.
+    """
+    import inspect
+    if "instructions" in inspect.signature(FastMCP.__init__).parameters:
+        return FastMCP(name, instructions=INSTRUCTIONS)
+    return FastMCP(name)
+
+
+mcp = _make_server("clipper-engine")
 
 
 @contextlib.contextmanager
@@ -226,7 +254,8 @@ def list_projects_tool() -> List[dict]:
 @mcp.tool()
 def set_project_defaults(project_id: str, language: Optional[str] = None,
                         caption_preset: Optional[str] = None,
-                        show: Optional[str] = None) -> dict:
+                        show: Optional[str] = None,
+                        frame_size: Optional[List[int]] = None) -> dict:
     """Set the project's language, caption preset and/or show after the fact.
 
     For a project created before any of them was recorded, or created under the
@@ -239,8 +268,22 @@ def set_project_defaults(project_id: str, language: Optional[str] = None,
     end on a tail card — `list_shows` has the current ones. Changing the
     language does **not** re-transcribe: if the transcript was produced with the
     wrong one, re-run ingest.
+
+    `frame_size=[width, height]` sets the size the reels are built at, on the
+    project and on a saved EDL: the fix for a project created from the raw
+    horizontal master (3840x2160) whose reels are vertical. Graphics, hooks,
+    captions and the exported sequences all follow it.
     """
     project = _load(project_id)
+    if frame_size is not None:
+        if len(frame_size) != 2 or min(int(v) for v in frame_size) <= 0:
+            raise ValueError("frame_size is [width, height] in pixels")
+        size = (int(frame_size[0]), int(frame_size[1]))
+        project.frame_size = size
+        edl = EDL.load(project.edl_path)
+        if edl is not None and tuple(edl.frame_size) != size:
+            edl.frame_size = size
+            edl.save(project.edl_path)
     if show is not None:
         known = show_mod.known()
         if show and show not in known:
@@ -260,6 +303,7 @@ def set_project_defaults(project_id: str, language: Optional[str] = None,
     return {"project_id": project.id, "language": project.language,
            "caption_preset": project.caption_preset or captions_mod.DEFAULT_PRESET,
            "show": project.show_id,
+           "frame_size": list(project.frame_size),
            "note": ("transcript was produced under the previous language; "
                     "re-run ingest if it was wrong")
                    if language is not None and project.ingest_state.get(
@@ -367,17 +411,31 @@ def ingest_status(project_id: str) -> dict:
 
 @mcp.tool()
 def get_outline(project_id: str, bucket_sec: float = 20.0,
-                start: float = 0.0, end: Optional[float] = None) -> str:
-    """A map of the whole episode: one line per ~20s bucket showing the likely
-    speaker, utterance count, and a text snippet. Read this before
-    get_transcript — a 1-hour episode outlines in about 2k tokens."""
+                start: float = 0.0, end: Optional[float] = None,
+                signals: bool = True) -> str:
+    """Cheap map of the episode: one line per time bucket.
+
+        10:40-11:00  guest  5utt  "But these outages happen to everyone..."  [Nubank, Figment]
+        12:00-12:20  sam>guest  3utt  "How do you price that risk?"  [$40M | ?]
+
+    `a>b` is a handover inside the bucket, in speaking order: an exchange, where
+    a question-and-answer clip lives. The bracket holds up to three names and
+    two numbers said there, and `?` when a question is asked — what a clip is
+    usually hung on, so scan the brackets for the stories worth reading in
+    full. The snippet starts at the first sentence that begins in the bucket.
+
+    Names need a transcript that capitalises and numbers need digits; Kotib's
+    Uzbek has neither, so an Uzbek outline carries only the handovers and `?`.
+    Read this before get_transcript — a 1-hour episode outlines in about 5k
+    tokens (`signals=False` for the bare line, ~4k). To find a moment by what
+    it is about rather than by its words, use semantic_search."""
     project = _load(project_id)
     utterances = transcript_mod.load_utterances(project)
     # Who is talking is a question about people, so a speaker with two cameras
     # is scored as one line rather than competing with themselves.
     envelopes = ingest_mod.load_envelopes(project, by_speaker=True)
     return transcript_mod.build_outline(utterances, envelopes, bucket_sec,
-                                        start, end)
+                                        start, end, signals)
 
 
 @mcp.tool()
@@ -399,10 +457,44 @@ def get_transcript(project_id: str, start: float = 0.0,
 @mcp.tool()
 def search_transcript(project_id: str, query: str, regex: bool = False,
                       max_hits: int = 30) -> List[dict]:
-    """Find where something was said, e.g. search_transcript(pid, "tashkent")."""
+    """Find where a word or phrase was said, e.g. search_transcript(pid,
+    "tashkent"). Exact text or a regex; to find a moment by what it is about
+    ("where they argue about valuation"), use semantic_search."""
     project = _load(project_id)
     utterances = transcript_mod.load_utterances(project)
     return transcript_mod.search(utterances, query, regex, max_hits)
+
+
+@mcp.tool()
+def semantic_search(project_id: str, query: str, k: int = 8) -> dict:
+    """Find where the episode is *about* something, asked in plain words.
+
+    `search_transcript` needs the word that was said. This takes a description
+    — "where do they disagree about money", "the guest explains why he left",
+    "a story with a big number in it" — and returns the `k` stretches (~20 s
+    each, overlaps folded) that best match, best first: `start`/`end` in master
+    seconds, who speaks, and the text. Queries may be in English on an Uzbek
+    episode: the embeddings are multilingual.
+
+    Use it to jump to candidates instead of paging get_transcript, then read
+    each hit in full (`get_transcript(start - 30, end + 30)`) before deciding:
+    a hit is where to look, not a cut. For an exact name or number,
+    search_transcript is still the right tool, and its matches also count here
+    (`keyword_weight` says how much the query's own words contributed; 0 means
+    they are not in the transcript, as with an English query on Uzbek speech).
+
+    The index is built at the end of ingest and rebuilt by itself when the
+    transcript changes. Each call starts a short-lived worker (about 10 s to
+    load the model); on a project ingested before this existed the first call
+    also builds the index, ~20-80 s, plus a one-time ~1.1 GB model download on
+    a new machine.
+    """
+    project = _load(project_id)
+    if not query.strip():
+        raise ValueError("empty query")
+    # In a child process: this server never loads torch itself (see
+    # semantic.run_out_of_process). A few seconds of start-up per call.
+    return semantic_mod.run_out_of_process(project, query, max(1, min(int(k), 25)))
 
 
 @mcp.tool()
@@ -523,7 +615,8 @@ def get_edl(project_id: str) -> dict:
     return {"edl": edl.to_dict(),
            "validation": validate(edl, project.camera_ids,
                                   project.master_duration,
-                                  project.video_camera_ids)}
+                                  project.video_camera_ids,
+                      rules=project.show().rules)}
 
 
 @mcp.tool()
@@ -533,7 +626,8 @@ def set_edl(project_id: str, edl: dict) -> dict:
     replace is fine here: even 14 clips is a small JSON document."""
     project = _load(project_id)
     parsed = EDL.from_dict(edl)
-    result = validate(parsed, project.camera_ids, project.master_duration)
+    result = validate(parsed, project.camera_ids, project.master_duration,
+                      rules=project.show().rules)
     if not result["ok"]:
         return {"ok": False, "errors": result["errors"],
                "warnings": result["warnings"], "summary": None}
@@ -550,7 +644,8 @@ def validate_edl(project_id: str) -> dict:
     if edl is None:
         return {"errors": ["no EDL saved yet"], "warnings": [], "ok": False}
     return validate(edl, project.camera_ids, project.master_duration,
-                    project.video_camera_ids)
+                    project.video_camera_ids,
+                      rules=project.show().rules)
 
 
 @mcp.tool()
@@ -579,7 +674,10 @@ def check_segments(project_id: str, clip_ids: Optional[List[str]] = None,
     The dangling/filler/continuation word lists are English. On an Uzbek project
     only the language-neutral checks fire — punctuation, gaps, empty segments —
     so a thin report means less here than it does in English; read the joins
-    yourself with get_transcript.
+    yourself with get_transcript. (A transcript written all in lower case, as
+    Kotib's is, is no longer read as "every sentence opens on a fragment".)
+
+    This says whether a clip *reads*; whether it *stands alone* is cold_read.
     """
     project = _load(project_id)
     edl = EDL.load(project.edl_path)
@@ -696,6 +794,71 @@ def preview_edl_text(project_id: str) -> str:
     return "\n".join(lines)
 
 
+@mcp.tool()
+def cold_read(project_id: str, clip_ids: Optional[List[str]] = None) -> str:
+    """Each clip exactly as a stranger meets it, for the standalone test.
+
+    Returns only what a viewer gets — the words heard (the polished captions
+    once they exist, the kept transcript before), the hook and the text of every
+    card, in order — and the questions the brief asks: what is being discussed,
+    why it matters, what the point is, and what is referred to as already known.
+    No title, no note, nothing from around the cut.
+
+    You cannot run this test yourself after reading the episode: you know the
+    setup that fell in the trimmed gap. Give this text, and nothing else, to a
+    fresh reader (a subagent with no other context) and compare its answers
+    with what each clip was cut to say. A clip it cannot place needs its setup
+    line back, or a card that supplies it.
+    """
+    project = _load(project_id)
+    edl = EDL.load(project.edl_path)
+    if edl is None:
+        raise ValueError("no EDL saved — call set_edl first")
+    clips = [c for c in edl.clips if clip_ids is None or c.id in clip_ids]
+    if not clips:
+        raise ValueError(f"no clips match {clip_ids!r}")
+    polished = {}
+    for c in clips:
+        words = captions_mod.load_clip_words(project, c.id)
+        if words:
+            polished[c.id] = words
+    return coldread_mod.cold_read(transcript_mod.master_words(project),
+                                  transcript_mod.load_utterances(project),
+                                  clips, edl.timebase, polished)
+
+
+@mcp.tool()
+def set_candidates(project_id: str, candidates: List[dict]) -> dict:
+    """Save the moments considered for clips, picked and rejected alike.
+
+    The EDL records what was cut; this records what was weighed and why, so a
+    re-cut after client notes, a second session or the long-form pass does not
+    start from nothing. Each candidate is {start, end} in master seconds plus
+    whatever you decided: `title`, `kind` (news | guest | evergreen ...),
+    `status` (picked | rejected | maybe), `rank`, the standalone test (`what`,
+    `why`, `point`), `needs` (visual context it depends on), `reason`, and
+    `clip_id` once it is in the EDL. Replaces the list; read it first with
+    get_candidates when adding to an earlier pass.
+    """
+    project = _load(project_id)
+    errors = candidates_mod.validate(candidates, project.master_duration)
+    if errors:
+        return {"ok": False, "errors": errors}
+    saved = candidates_mod.save(project, candidates)
+    return {"ok": True, "n": len(saved), "path": str(candidates_mod.path_for(project)),
+            "summary": candidates_mod.summary(saved)}
+
+
+@mcp.tool()
+def get_candidates(project_id: str, as_text: bool = True):
+    """The saved candidate moments: what was picked, what was dropped, and why.
+    Read it before re-cutting or re-ranking an episode someone already went
+    through. `as_text=False` returns the full records."""
+    project = _load(project_id)
+    saved = candidates_mod.load(project)
+    return candidates_mod.summary(saved) if as_text else saved
+
+
 # ── captions ─────────────────────────────────────────────────────────────────
 
 @mcp.tool()
@@ -716,6 +879,10 @@ def get_clip_captions(project_id: str, clip_id: str,
 
     `language` defaults to the project's, so an Uzbek project gets the Uzbek
     prompt without asking; pass it only to override for one clip.
+
+    When the project's show has a `names.json` (the proper nouns its
+    transcripts keep getting wrong), that list is part of the prompt, and
+    set_clip_captions reports any known mishearing still in the saved words.
     """
     project = _load(project_id)
     language = (language or project.language or "").strip().lower()
@@ -737,8 +904,9 @@ def get_clip_captions(project_id: str, clip_id: str,
         "words": [{"text": w.text, "start": round(w.start, 3),
                   "end": round(w.end, 3), "line_break": w.line_break}
                  for w in words],
-        "prompt": captions_mod.refinement_prompt(words, use_emojis,
-                                                 language or None),
+        "prompt": names_mod.refine(
+            captions_mod.refinement_prompt(words, use_emojis, language or None),
+            project),
         "language": language or "en",
         "duration": round(clip.duration, 3),
         "polished": existing is not None,
@@ -763,7 +931,12 @@ def set_clip_captions(project_id: str, clip_id: str, words: List[dict]) -> dict:
     if not result["ok"]:
         return {"ok": False, **result}
     path = captions_mod.save_clip_words(project, clip_id, parsed)
-    return {"ok": True, "path": str(path), **result}
+    out = {"ok": True, "path": str(path), **result}
+    # Advisory only: "VISA" is sometimes Visa, so nothing is ever replaced.
+    flags = names_mod.check([w.text for w in parsed], project)
+    if flags:
+        out["name_flags"] = flags
+    return out
 
 
 @mcp.tool()
@@ -941,7 +1114,8 @@ def export_xml(project_id: str, out_path: Optional[str] = None,
     if edl is None:
         raise ValueError("no EDL saved — call set_edl first")
     result = validate(edl, project.camera_ids, project.master_duration,
-                      project.video_camera_ids)
+                      project.video_camera_ids,
+                      rules=project.show().rules)
     if not result["ok"]:
         raise ValueError(f"EDL has errors, fix before export: {result['errors']}")
 
@@ -965,7 +1139,8 @@ def export_xml(project_id: str, out_path: Optional[str] = None,
     captioned = [c.id for c in compiled if c.id in movs]
     warnings_ = (list(result["warnings"]) + broll_warnings
                  + graphics_mod.stale_graphics(edl)
-                 + graphics_mod.hook_conflicts(edl))
+                 + graphics_mod.hook_conflicts(edl)
+                         + graphics_mod.short_holds(edl, project.show().rules))
     uncaptioned = [c.id for c in compiled if c.id not in movs]
     if include_captions and uncaptioned:
         warnings_.append(
@@ -1051,14 +1226,16 @@ def _save_graphics_edit(project, edl, clip, **extra) -> dict:
     round trip, which is most of what a b-roll pass spends calls on.
     """
     result = validate(edl, project.camera_ids, project.master_duration,
-                      project.video_camera_ids)
+                      project.video_camera_ids,
+                      rules=project.show().rules)
     blocking = _blocking(result, [clip.id])
     if not blocking:
         edl.save(project.edl_path)
     return {"ok": not blocking, "saved": not blocking,
             "errors": result["errors"],
             "warnings": (result["warnings"] + graphics_mod.stale_graphics(edl)
-                         + graphics_mod.hook_conflicts(edl)),
+                         + graphics_mod.hook_conflicts(edl)
+                         + graphics_mod.short_holds(edl, project.show().rules)),
             "clip_id": clip.id,
             "broll": [dict(vars(b)) for b in clip.broll],
             "transitions": [dict(vars(t)) for t in clip.transitions],
@@ -1276,7 +1453,7 @@ def set_clip_transitions(project_id: str, clip_id: str,
 
 
 @mcp.tool()
-def render_outro(project_id: str) -> dict:
+def render_outro(project_id: str, allow_landscape: bool = False) -> dict:
     """Render the show's tail card once for the whole project.
 
     Until this exists on disk the compiler exports reels that end on the cut:
@@ -1289,12 +1466,13 @@ def render_outro(project_id: str) -> dict:
     edl = EDL.load(project.edl_path)
     if edl is None:
         raise ValueError("no EDL saved — call set_edl first")
+    graphics_mod.check_reel_frame(edl, allow_landscape)
     sh = project.show()
     jobs, errors = graphics_mod.plan_outro(edl, sh, project.graphics_dir)
     if errors or not jobs:
         return {"ok": False, "errors": errors or ["nothing to render"]}
     with _quiet():
-        results = graphics_mod.render(jobs, edl)
+        results = graphics_mod.render(jobs, edl, allow_landscape=allow_landscape)
     r, job = results[0], jobs[0]
     if not r.get("ok"):
         return {"ok": False, "errors": [r.get("error") or "render failed"]}
@@ -1368,7 +1546,8 @@ def set_clip_hook(project_id: str, clip_id: str, text: str,
 
 
 @mcp.tool()
-def render_hooks(project_id: str, clip_ids: Optional[List[str]] = None) -> dict:
+def render_hooks(project_id: str, clip_ids: Optional[List[str]] = None,
+                 allow_landscape: bool = False) -> dict:
     """Render the hook titles set with set_clip_hook and attach them.
 
     Every clip with a hook, or just `clip_ids`. One call renders them all —
@@ -1379,12 +1558,13 @@ def render_hooks(project_id: str, clip_ids: Optional[List[str]] = None) -> dict:
     edl = EDL.load(project.edl_path)
     if edl is None:
         raise ValueError("no EDL saved — call set_edl first")
+    graphics_mod.check_reel_frame(edl, allow_landscape)
     jobs, errors = graphics_mod.plan_hooks(edl, clip_ids, project.dir / "graphics")
     if errors or not jobs:
         return {"ok": False, "rendered": 0,
                 "errors": errors or ["no hooks set — use set_clip_hook"]}
     with _quiet():
-        results = graphics_mod.render(jobs, edl)
+        results = graphics_mod.render(jobs, edl, allow_landscape=allow_landscape)
 
     edl = EDL.load(project.edl_path)
     report = []
@@ -1408,7 +1588,8 @@ def render_hooks(project_id: str, clip_ids: Optional[List[str]] = None) -> dict:
         report.append({"clip_id": job.clip_id, "ok": True, "path": str(job.out),
                        "check": str(check), "frames": job.frames})
     result = validate(edl, project.camera_ids, project.master_duration,
-                      project.video_camera_ids)
+                      project.video_camera_ids,
+                      rules=project.show().rules)
     blocking = _blocking(result, [j.clip_id for j in jobs])
     if not blocking:
         edl.save(project.edl_path)
@@ -1416,7 +1597,8 @@ def render_hooks(project_id: str, clip_ids: Optional[List[str]] = None) -> dict:
             "saved": not blocking, "rendered": sum(x["ok"] for x in report),
             "items": report, "errors": result["errors"],
             "warnings": (result["warnings"] + graphics_mod.stale_graphics(edl)
-                         + graphics_mod.hook_conflicts(edl))}
+                         + graphics_mod.hook_conflicts(edl)
+                         + graphics_mod.short_holds(edl, project.show().rules))}
 
 
 @mcp.tool()
@@ -1518,7 +1700,8 @@ def collect_broll(project_id: str, assign: Optional[List[dict]] = None,
         touched[clip.id] = clip
 
     result = validate(edl, project.camera_ids, project.master_duration,
-                      project.video_camera_ids)
+                      project.video_camera_ids,
+                      rules=project.show().rules)
     if result["ok"]:
         edl.save(project.edl_path)
     return {"ok": result["ok"], "saved": result["ok"], "attached": results,
@@ -1544,7 +1727,8 @@ def list_graphic_templates(project_id: Optional[str] = None) -> dict:
 
 
 @mcp.tool()
-def render_graphics(project_id: str, items: List[dict]) -> dict:
+def render_graphics(project_id: str, items: List[dict],
+                    allow_landscape: bool = False) -> dict:
     """Render animated graphics onto overlay b-roll entries and attach them.
 
     Each item is {clip_id, broll_id, template, props}. The entry must already
@@ -1562,11 +1746,17 @@ def render_graphics(project_id: str, items: List[dict]) -> dict:
     Returns per item the .mov and a `check` PNG — the graphic composited over
     the camera frame it will sit on. **Look at the checks** before calling it
     done: that is where a card covering a face or an overflowing headline shows.
+
+    Refuses a landscape EDL frame (a project made from the raw horizontal
+    master): fix it with `set_project_defaults(frame_size=...)`.
+    `allow_landscape=True` is the override. `warnings` also carries the show's
+    own reading-time rule (`rules.card_hold` in its show.json) per card.
     """
     project = _load(project_id)
     edl = EDL.load(project.edl_path)
     if edl is None:
         raise ValueError("no EDL saved — call set_edl first")
+    graphics_mod.check_reel_frame(edl, allow_landscape)
 
     # Fill re-render requests from what each entry was last rendered with.
     resolved = []
@@ -1590,7 +1780,7 @@ def render_graphics(project_id: str, items: List[dict]) -> dict:
         return {"ok": False, "rendered": 0, "errors": errors}
 
     with _quiet():
-        results = graphics_mod.render(jobs, edl)
+        results = graphics_mod.render(jobs, edl, allow_landscape=allow_landscape)
 
     # Re-read before writing: a render takes minutes, and the EDL on disk is the
     # one to attach to, not the copy loaded before it started.
@@ -1646,7 +1836,8 @@ def render_graphics(project_id: str, items: List[dict]) -> dict:
                        **({"check_note": check_note} if check_note else {})})
 
     result = validate(edl, project.camera_ids, project.master_duration,
-                      project.video_camera_ids)
+                      project.video_camera_ids,
+                      rules=project.show().rules)
     blocking = _blocking(result, {e["clip_id"] for e in report if e.get("clip_id")})
     if touched and not blocking:
         edl.save(project.edl_path)
@@ -1654,7 +1845,8 @@ def render_graphics(project_id: str, items: List[dict]) -> dict:
             "saved": bool(touched) and not blocking,
             "rendered": sum(1 for x in report if x["ok"]),
             "items": report, "errors": result["errors"],
-            "warnings": result["warnings"] + graphics_mod.stale_graphics(edl)}
+            "warnings": (result["warnings"] + graphics_mod.stale_graphics(edl)
+                         + graphics_mod.short_holds(edl, project.show().rules))}
 
 
 async def _run_stdio() -> None:

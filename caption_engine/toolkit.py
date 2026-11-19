@@ -48,14 +48,62 @@ def transcribe_media(path: str, language: Optional[str] = "en",
     return summarize(words, out)
 
 
+def spoken_script(tokens: List[str]) -> tuple:
+    """A script's tokens as an aligner can hear them, and the way back.
+
+    The forced aligner only knows letters, so "$500" or "2026" has nothing in it
+    to place and used to get a time interpolated from its neighbours. Each token
+    is spelled the way it is said ("five hundred dollars", "twenty twenty six":
+    ``transcriber.spoken``), the aligner places those words, and the span they
+    cover is the token's. Returns ``(words, owner)``: the flat spoken words and,
+    for each, the index of the token it came from. A token with no sound (a lone
+    dash) owns no word.
+    """
+    from .transcriber.spoken import spoken_tokens
+
+    words: List[str] = []
+    owner: List[int] = []
+    for i, said in enumerate(spoken_tokens(tokens)):
+        for w in said.split():
+            words.append(w)
+            owner.append(i)
+    return words, owner
+
+
+def tokens_from_spoken(tokens: List[str], owner: List[int],
+                       aligned: List[dict]) -> List[dict]:
+    """Map aligned spoken words back onto the script's own tokens.
+
+    A token starts where its first spoken word starts and ends where its last
+    one ends; the score is their mean. ``aligned`` is 1:1 with ``owner``. Tokens
+    left without a time (no sound, or the aligner placed none of their words)
+    come back with ``start``/``end`` None, for the caller to interpolate.
+    """
+    out = [{"word": t, "start": None, "end": None, "score": None} for t in tokens]
+    scores: dict = {}
+    for a, i in zip(aligned, owner):
+        if a.get("start") is None or a.get("end") is None:
+            continue
+        o = out[i]
+        o["start"] = a["start"] if o["start"] is None else min(o["start"], a["start"])
+        o["end"] = a["end"] if o["end"] is None else max(o["end"], a["end"])
+        scores.setdefault(i, []).append(float(a.get("score") or 0.0))
+    for i, vals in scores.items():
+        out[i]["score"] = sum(vals) / len(vals)
+    return out
+
+
 def align_script(audio_path: str, text: str, language: str = "en",
                  out_json: Optional[str] = None) -> dict:
     """Force-align a *known* script to its audio: no speech recognition, so the
     words are exactly the script's words and nothing can be misheard. This is
     the right tool for TTS output or a voiceover read from a script.
 
-    Tokens the aligner can't place (digits, symbols) get interpolated times and
-    are counted in ``interpolated``. Spell numbers out in the spoken script.
+    English numbers, symbols and abbreviations ("$500", "2026", "45%", "API")
+    are aligned as they are said and timed from the sound; the words written
+    back are the script's own. ``interpolated`` counts what still had no sound
+    to anchor on (a lone dash; in other languages, any digit or symbol, since
+    the spoken spellings are English only: spell numbers out there).
     """
     import whisperx
     from .transcriber.audio import load_audio, SAMPLE_RATE
@@ -64,14 +112,27 @@ def align_script(audio_path: str, text: str, language: str = "en",
     device = resolve_device("auto")
     audio = load_audio(audio_path)
     duration = len(audio) / SAMPLE_RATE
-    script = " ".join(text.split())
+    tokens = text.split()
+    script = " ".join(tokens)
+
+    def run(script_text: str) -> List[dict]:
+        result = whisperx.align(
+            [{"text": script_text, "start": 0.0, "end": duration}],
+            model, metadata, audio, device, return_char_alignments=False,
+        )
+        return [w for seg in result.get("segments", []) for w in seg.get("words", [])]
 
     model, metadata = whisperx.load_align_model(language_code=language, device=device)
-    result = whisperx.align(
-        [{"text": script, "start": 0.0, "end": duration}],
-        model, metadata, audio, device, return_char_alignments=False,
-    )
-    raw = [w for seg in result.get("segments", []) for w in seg.get("words", [])]
+    raw = None
+    if (language or "").lower().startswith("en"):
+        said, owner = spoken_script(tokens)
+        if said:
+            aligned = run(" ".join(said))
+            # 1:1 with what was sent, or the mapping means nothing: fall back.
+            if [str(a.get("word", "")) for a in aligned] == said:
+                raw = tokens_from_spoken(tokens, owner, aligned)
+    if raw is None:
+        raw = run(script)
     interpolated = sum(1 for w in raw if w.get("start") is None)
     words = _words_from_whisperx(raw)
 

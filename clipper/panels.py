@@ -26,8 +26,12 @@ a ``shot``; its image size and the page rectangles of each marked phrase come
 from the shot's JSON, mark times are given in timeline seconds (``at_s``), and
 the scroll is worked out so every mark is in view when it draws.
 
+    python -m clipper.panels lint plan.json      # capacity and reveal timing, no render
     python -m clipper.panels render plan.json [--only n01,n02] [--checks]
     python -m clipper.panels xml plan.json [more_plans.json ...]
+
+``lint`` also runs before every other command and prints its warnings; they
+never block a render.
 """
 import argparse
 import hashlib
@@ -49,6 +53,8 @@ FPS = Timebase(30, ntsc=True)
 # Premiere's tick rate, for the transitions' cutPointTicks.
 TICKS_PER_SECOND = 254016000000
 IMAGE_PROPS = ("image", "logo", "photo", "avatar")
+# Keys whose string values are local images to stage, at any depth (a LogoSpec is {"src": ...}).
+IMAGE_KEYS = IMAGE_PROPS + ("src", "logos", "labelLogo", "outletLogo", "orgLogo")
 
 
 def show(name: str) -> dict:
@@ -87,26 +93,92 @@ def load(plan_path) -> dict:
     return plan
 
 
+def lint(plan: dict) -> List[str]:
+    """Warnings for panels that render without error and still come out wrong.
+
+    Nothing in a panel template guards its own content: past the pane's height
+    it is clipped, and a reveal panel shows a bare title until its first cue.
+    Both were found on finished stills, after the render. The limits are the
+    show's, in its ``longform.json``, and a show that sets none gets nothing:
+
+        "checks": {"reveal_lead_max_sec": 6},
+        "layouts": {"news": {..., "limits": {"PPoints": {"points": 3},
+                                             "PFlow": {"steps": 3}}}}
+
+    ``limits`` is {template: {list prop: most items the pane holds}}.
+    """
+    cfg = plan["_show"]
+    lead_max = float((cfg.get("checks") or {}).get("reveal_lead_max_sec") or 0)
+    out: List[str] = []
+    seen = set()
+    for item in plan.get("items", []):
+        iid = item.get("id", "?")
+        # A render is named <id>_<layout>, its check still just <id>.
+        if (iid, item.get("layout")) in seen:
+            out.append(f"{iid}: this id is used twice on the {item.get('layout')} "
+                       f"layout; the second render overwrites the first")
+        elif iid in {i for i, _ in seen}:
+            out.append(f"{iid}: this id is used on two layouts; their check "
+                       f"stills share a name, so only one survives")
+        seen.add((iid, item.get("layout")))
+        lay = cfg["layouts"].get(item.get("layout"))
+        if lay is None:
+            out.append(f"{iid}: layout {item.get('layout')!r} is not one of "
+                       f"{sorted(cfg['layouts'])}")
+            continue
+        if item.get("end", 0) <= item.get("start", 0):
+            out.append(f"{iid}: ends at or before it starts")
+        props = item.get("props") or {}
+        for key, most in ((lay.get("limits") or {}).get(item.get("template")) or {}).items():
+            have = props.get(key)
+            if isinstance(have, list) and len(have) > int(most):
+                out.append(f"{iid}: {item['template']} has {len(have)} {key} but "
+                           f"the {item['layout']} pane holds {most}; the rest "
+                           f"is clipped. Split it or move it to a roomier pane")
+        cues = [t for t in (item.get("reveal_s") or []) if t is not None]
+        if cues:
+            first = min(cues) - item["start"]
+            if lead_max and first > lead_max + 1e-6:
+                out.append(f"{iid}: bare title for {first:.1f}s before the first "
+                           f"reveal (this show allows {lead_max:g}s); start it "
+                           f"at {min(cues) - lead_max:.1f} or later")
+            late = [t for t in cues if t >= item["end"] - 1e-6]
+            if late:
+                out.append(f"{iid}: {len(late)} reveal(s) at or after the panel "
+                           f"ends ({item['end']:.1f}); they never show")
+    return out
+
+
 def frames_of(item: dict):
     s = FPS.to_frames(item["start"])
     e = FPS.to_frames(item["end"])
     return s, e
 
 
+def _stage_file(p: str) -> str:
+    if str(p).startswith(("http://", "https://", "data:", "_assets/")):
+        return p
+    src = Path(p)
+    digest = hashlib.sha1(src.read_bytes()).hexdigest()[:16]
+    STAGED_DIR.mkdir(parents=True, exist_ok=True)
+    dest = STAGED_DIR / f"{digest}{src.suffix.lower()}"
+    if not dest.exists():
+        shutil.copyfile(src, dest)
+    return f"_assets/{dest.name}"
+
+
 def _stage(props: dict) -> dict:
-    out = dict(props)
-    for key in IMAGE_PROPS:
-        p = props.get(key)
-        if not p or str(p).startswith(("http://", "https://", "data:", "_assets/")):
-            continue
-        src = Path(p)
-        digest = hashlib.sha1(src.read_bytes()).hexdigest()[:16]
-        STAGED_DIR.mkdir(parents=True, exist_ok=True)
-        dest = STAGED_DIR / f"{digest}{src.suffix.lower()}"
-        if not dest.exists():
-            shutil.copyfile(src, dest)
-        out[key] = f"_assets/{dest.name}"
-    return out
+    """Copy local images into the bundle, wherever they sit: top-level image props, and the
+    logos nested in points, steps, sides and facts ({"src": path, ...} or a list of them)."""
+    def walk(v, key=None):
+        if isinstance(v, dict):
+            return {k: walk(x, k) for k, x in v.items()}
+        if isinstance(v, list):
+            return [walk(x, key) for x in v]
+        if isinstance(v, str) and v and key in IMAGE_KEYS:
+            return _stage_file(v)
+        return v
+    return walk(props)
 
 
 def _shot_props(plan: dict, item: dict) -> dict:
@@ -599,7 +671,7 @@ def write_xml(plan: dict, out_path: Optional[Path] = None) -> Path:
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(prog="python -m clipper.panels")
-    ap.add_argument("cmd", choices=["render", "stills", "xml", "checks"])
+    ap.add_argument("cmd", choices=["render", "stills", "xml", "checks", "lint"])
     ap.add_argument("plan", nargs="+", help="one or more plan files; items are merged")
     ap.add_argument("--only", default=None, help="comma-separated item ids")
     ap.add_argument("--checks", action="store_true", help="after render, composite check images")
@@ -608,6 +680,14 @@ def main():
     for extra in a.plan[1:]:
         plan["items"] += load(extra)["items"]
     only = a.only.split(",") if a.only else None
+    # Content the pane can't hold, and panels that sit on a bare title: said
+    # before a render, not found on its stills afterwards.
+    problems = lint(plan)
+    for w in problems:
+        print("warning: " + w, file=sys.stderr if a.cmd != "lint" else sys.stdout, flush=True)
+    if a.cmd == "lint":
+        print(f"{len(problems)} warning(s) across {len(plan['items'])} panel(s)")
+        return
     if a.cmd == "xml":
         print(write_xml(plan))
         return

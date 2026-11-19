@@ -10,6 +10,9 @@ import {
   Framed,
   Header,
   Label,
+  Logo,
+  LogoSpec,
+  logoWidth,
   PC,
   Panel,
   PanelBg,
@@ -25,6 +28,17 @@ import {
   usePanel,
   useReveal,
 } from "./theme";
+
+/** A logo in a slot of fixed height (the tallest a mark of this size can be), centred in it,
+ *  so whatever follows starts on the same line whether the logo is square or long. */
+const LogoBox: React.FC<{ logo: LogoSpec; size: number; style?: React.CSSProperties }> = ({ logo, size, style }) => {
+  const { u } = usePanel();
+  return (
+    <div style={{ height: size * 1.45 * u, display: "flex", alignItems: "center", ...style }}>
+      <Logo logo={logo} size={size} />
+    </div>
+  );
+};
 
 const longest = (xs: string[]) => xs.reduce((m, x) => Math.max(m, plain(x).length), 0);
 const pad2 = (i: number) => String(i + 1).padStart(2, "0");
@@ -255,9 +269,10 @@ export type PHeadlineProps = {
   byline?: string;
   facts?: string[];
   kicker?: string;
+  outletLogo?: LogoSpec; // the masthead, for a light ground; replaces `outlet` in type
 };
 
-export const PHeadline: React.FC<PHeadlineProps> = ({ outlet, date, headline, dek, byline, facts = [], kicker }) => {
+export const PHeadline: React.FC<PHeadlineProps> = ({ outlet, date, headline, dek, byline, facts = [], kicker, outletLogo }) => {
   const { u, wide } = usePanel();
   const card = useBuild(0, 1, 0.1, FADE + 1, 12);
   const shown = facts.slice(0, wide ? 4 : 3);
@@ -277,8 +292,8 @@ export const PHeadline: React.FC<PHeadlineProps> = ({ outlet, date, headline, de
         <div style={{ flex: wide ? 1.35 : "none", ...rise(card, u, 16) }}>
           {kicker ? <Label style={{ marginBottom: 18 * u }}>{kicker}</Label> : null}
           <div style={{ background: PC.paper, color: PC.ink, padding: `${30 * u}px ${40 * u}px ${40 * u}px` }}>
-            <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", borderBottom: `${3 * u}px solid ${PC.ink}`, paddingBottom: 14 * u }}>
-              <div style={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: 46 * u, textTransform: "uppercase" }}>{outlet}</div>
+            <div style={{ display: "flex", alignItems: outletLogo ? "center" : "baseline", justifyContent: "space-between", borderBottom: `${3 * u}px solid ${PC.ink}`, paddingBottom: 14 * u }}>
+              {outletLogo ? <Logo logo={outletLogo} size={40} /> : <div style={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: 46 * u, textTransform: "uppercase" }}>{outlet}</div>}
               {date ? <div style={{ fontWeight: 500, fontSize: 26 * u, color: "#666" }}>{date}</div> : null}
             </div>
             <div style={{ fontWeight: 700, fontSize: fit(headline, 72, 52, 48) * u, lineHeight: 1.1, letterSpacing: -0.5 * u, marginTop: 26 * u }}>
@@ -322,9 +337,10 @@ export type PStatProps = Framed & {
   label: string;
   context?: string;
   ring?: boolean; // for percentages: a thin arc fills to value/100
+  labelLogo?: LogoSpec; // a brand under the label, e.g. "LED BY" + the investor
 };
 
-export const PStat: React.FC<PStatProps> = ({ kicker, title, source, value, prefix = "", suffix = "", decimals = 0, label, context, ring }) => {
+export const PStat: React.FC<PStatProps> = ({ kicker, title, source, logo, value, prefix = "", suffix = "", decimals = 0, label, context, ring, labelLogo }) => {
   const { u, wide } = usePanel();
   const frame = useCurrentFrame();
   const { durationInFrames } = useVideoConfig();
@@ -361,6 +377,7 @@ export const PStat: React.FC<PStatProps> = ({ kicker, title, source, value, pref
     <PanelBg>
       <div style={{ position: "absolute", left: 96 * u, right: 80 * u, top: 70 * u, bottom: 96 * u, display: "flex", flexDirection: "column", justifyContent: "safe center" }}>
         <div style={rise(head, u)}>
+          {logo ? <Logo logo={logo} size={wide ? 64 : 58} style={{ marginBottom: (kicker || title ? 20 : 0) * u }} /> : null}
           {kicker ? <Label>{kicker}</Label> : null}
           {title ? <div style={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: fit(title, 72, 30, 52) * u, textTransform: "uppercase", marginTop: 10 * u, lineHeight: 1 }}>{title}</div> : null}
         </div>
@@ -370,6 +387,7 @@ export const PStat: React.FC<PStatProps> = ({ kicker, title, source, value, pref
             <div style={{ fontWeight: 700, fontSize: fit(label, 60, 30, 44) * u, lineHeight: 1.15, textTransform: "uppercase", letterSpacing: 0.5 * u }}>
               <Rich text={label} />
             </div>
+            {labelLogo ? <Logo logo={labelLogo} size={72} style={{ marginTop: 18 * u }} /> : null}
             {context ? (
               <div style={{ marginTop: 20 * u, color: "#C8C8C8", fontWeight: 400, fontSize: fit(context, 44, 60, 34) * u, lineHeight: 1.3 }}>
                 <Rich text={context} />
@@ -385,28 +403,31 @@ export const PStat: React.FC<PStatProps> = ({ kicker, title, source, value, pref
 
 // ── PPoints: numbered points ────────────────────────────────────────────────
 
-export type PPointsProps = Framed & { points: (string | { title: string; text?: string })[]; reveal?: number[] };
+type Point = { title: string; text?: string; logo?: LogoSpec; logoAfter?: boolean };
+export type PPointsProps = Framed & { points: (string | Point)[]; reveal?: number[]; alignLogos?: boolean }; // alignLogos: false when a logo opens a sentence rather than labels a row
 
-export const PPoints: React.FC<PPointsProps> = ({ kicker, title, source, points, reveal }) => {
+export const PPoints: React.FC<PPointsProps> = ({ kicker, title, source, logo, points, reveal, alignLogos = true }) => {
   const { u, wide } = usePanel();
-  const shown = points.slice(0, 6).map((p) => (typeof p === "string" ? { title: p } : p));
+  const shown: Point[] = points.slice(0, 6).map((p) => (typeof p === "string" ? { title: p } : p));
   // Wide pane with titled points: columns. Everything else: rows.
   const columns = wide && shown.some((p) => p.text) && shown.length <= 4;
   const tsize = columns
     ? fit("x".repeat(longest(shown.map((p) => p.title))), 72, 18, 52)
     : fit("x".repeat(longest(shown.map((p) => p.title))), wide ? 66 : 62, wide ? 44 : 26, 44);
+  // Logos before the words share one column, as wide as the widest, so the words line up.
+  const slot = alignLogos ? Math.max(0, ...shown.filter((p) => p.logo && !p.logoAfter).map((p) => logoWidth(p.logo as LogoSpec, tsize * 1.05))) : 0;
   return (
-    <Panel kicker={kicker} title={title} source={source}>
+    <Panel kicker={kicker} title={title} source={source} logo={logo}>
       {columns ? (
         <div style={{ display: "grid", gridTemplateColumns: `repeat(${shown.length}, 1fr)` }}>
           {shown.map((p, i) => (
-            <PointColumn key={i} i={i} n={shown.length} title={p.title} text={p.text} size={tsize} reveal={reveal} />
+            <PointColumn key={i} i={i} n={shown.length} title={p.title} text={p.text} logo={p.logo} size={tsize} reveal={reveal} />
           ))}
         </div>
       ) : (
         <div>
           {shown.map((p, i) => (
-            <PointRow key={i} i={i} n={shown.length} title={p.title} text={p.text} size={tsize} reveal={reveal} />
+            <PointRow key={i} i={i} n={shown.length} title={p.title} text={p.text} logo={p.logo} logoAfter={p.logoAfter} slot={slot} size={tsize} reveal={reveal} />
           ))}
         </div>
       )}
@@ -414,15 +435,18 @@ export const PPoints: React.FC<PPointsProps> = ({ kicker, title, source, points,
   );
 };
 
-const PointRow: React.FC<{ i: number; n: number; title: string; text?: string; size: number; reveal?: number[] }> = ({ i, n, title, text, size, reveal }) => {
+const PointRow: React.FC<{ i: number; n: number; title: string; text?: string; logo?: LogoSpec; logoAfter?: boolean; slot?: number; size: number; reveal?: number[] }> = ({ i, n, title, text, logo, logoAfter, slot = 0, size, reveal }) => {
   const { u } = usePanel();
   const p = useReveal(i, n, reveal);
+  const mark = logo ? <Logo logo={logo} size={size * 1.05} /> : null;
   return (
-    <div style={{ display: "flex", alignItems: "baseline", gap: 34 * u, padding: `${22 * u}px 0`, borderBottom: i < n - 1 ? `${2 * u}px solid ${PC.rule}` : "none", ...rise(p, u) }}>
+    <div style={{ display: "flex", alignItems: logo ? "center" : "baseline", gap: 34 * u, padding: `${22 * u}px 0`, borderBottom: i < n - 1 ? `${2 * u}px solid ${PC.rule}` : "none", ...rise(p, u) }}>
       <div style={{ flex: "none", width: 70 * u, fontFamily: DISPLAY, fontWeight: 700, fontSize: 52 * u, color: PC.red, lineHeight: 1 }}>{pad2(i)}</div>
       <div>
-        <div style={{ fontWeight: 700, fontSize: size * u, lineHeight: 1.15 }}>
-          <Rich text={title} />
+        <div style={{ display: "flex", alignItems: "center", gap: 26 * u, fontWeight: 700, fontSize: size * u, lineHeight: 1.15 }}>
+          {logoAfter || !mark ? null : <div style={{ flex: "none", width: slot ? slot * u : undefined, display: "flex", alignItems: "center" }}>{mark}</div>}
+          {title ? <span><Rich text={title} /></span> : null}
+          {logoAfter ? mark : null}
         </div>
         {text ? <div style={{ marginTop: 8 * u, color: "#BDBDBD", fontWeight: 400, fontSize: size * 0.7 * u, lineHeight: 1.3 }}><Rich text={text} /></div> : null}
       </div>
@@ -430,12 +454,13 @@ const PointRow: React.FC<{ i: number; n: number; title: string; text?: string; s
   );
 };
 
-const PointColumn: React.FC<{ i: number; n: number; title: string; text?: string; size: number; reveal?: number[] }> = ({ i, n, title, text, size, reveal }) => {
+const PointColumn: React.FC<{ i: number; n: number; title: string; text?: string; logo?: LogoSpec; size: number; reveal?: number[] }> = ({ i, n, title, text, logo, size, reveal }) => {
   const { u } = usePanel();
   const p = useReveal(i, n, reveal);
   return (
     <div style={{ padding: `0 ${36 * u}px`, paddingLeft: (i === 0 ? 0 : 36) * u, borderLeft: i > 0 ? `${2 * u}px solid ${PC.rule}` : "none", ...rise(p, u) }}>
       <div style={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: 64 * u, color: PC.red, lineHeight: 1 }}>{pad2(i)}</div>
+      {logo ? <LogoBox logo={logo} size={size * 1.1} style={{ marginTop: 18 * u }} /> : null}
       <div style={{ fontWeight: 700, fontSize: size * u, lineHeight: 1.12, marginTop: 18 * u }}>
         <Rich text={title} />
       </div>
@@ -446,16 +471,16 @@ const PointColumn: React.FC<{ i: number; n: number; title: string; text?: string
 
 // ── PCompare: A vs B ────────────────────────────────────────────────────────
 
-type Side = { name: string; tag?: string; points: string[] };
+type Side = { name: string; tag?: string; points: string[]; logo?: LogoSpec };
 export type PCompareProps = Framed & { left: Side; right: Side; verdict?: string };
 
-export const PCompare: React.FC<PCompareProps> = ({ kicker, title, source, left, right, verdict }) => {
+export const PCompare: React.FC<PCompareProps> = ({ kicker, title, source, logo, left, right, verdict }) => {
   const { u, wide } = usePanel();
   const rows = Math.max(left.points.length, right.points.length, 1);
   const size = fit("x".repeat(longest([...left.points, ...right.points])), wide ? 58 : 46, wide ? 30 : 22, wide ? 44 : 36);
   const v = useBuild(rows + 1, rows + 2);
   return (
-    <Panel kicker={kicker} title={title} source={source} titleSize={110}>
+    <Panel kicker={kicker} title={title} source={source} logo={logo} titleSize={110}>
       <div style={{ display: "flex" }}>
         {[left, right].map((side, s) => (
           <CompareSide key={s} side={side} s={s} rows={rows} size={size} />
@@ -477,9 +502,13 @@ const CompareSide: React.FC<{ side: Side; s: number; rows: number; size: number 
     <div style={{ flex: 1, paddingLeft: (s ? 44 : 0) * u, paddingRight: (s ? 0 : 44) * u, borderLeft: s ? `${2 * u}px solid ${PC.ruleStrong}` : "none" }}>
       <div style={rise(h, u)}>
         {side.tag ? <Label size={26} color={s ? PC.red : PC.muted}>{side.tag}</Label> : null}
-        <div style={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: fit(side.name, 96, 14, 66) * u, lineHeight: 1, marginTop: (side.tag ? 10 : 0) * u, textTransform: "uppercase", color: s ? PC.white : "#CFCFCF" }}>
-          {side.name}
-        </div>
+        {side.logo ? (
+          <LogoBox logo={side.logo} size={86} style={{ marginTop: (side.tag ? 16 : 0) * u }} />
+        ) : (
+          <div style={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: fit(side.name, 96, 14, 66) * u, lineHeight: 1, marginTop: (side.tag ? 10 : 0) * u, textTransform: "uppercase", color: s ? PC.white : "#CFCFCF" }}>
+            {side.name}
+          </div>
+        )}
       </div>
       <div style={{ marginTop: 18 * u }}>
         {side.points.slice(0, 5).map((p, i) => (
@@ -507,7 +536,7 @@ const CompareRow: React.FC<{ i: number; n: number; text: string; size: number; g
 
 export type PTimelineProps = Framed & { events: { date: string; text: string; hot?: boolean }[]; reveal?: number[] };
 
-export const PTimeline: React.FC<PTimelineProps> = ({ kicker, title, source, events, reveal }) => {
+export const PTimeline: React.FC<PTimelineProps> = ({ kicker, title, source, logo, events, reveal }) => {
   const { u, wide } = usePanel();
   const frame = useCurrentFrame();
   const { durationInFrames } = useVideoConfig();
@@ -520,7 +549,7 @@ export const PTimeline: React.FC<PTimelineProps> = ({ kicker, title, source, eve
   });
   const size = fit("x".repeat(longest(shown.map((e) => e.text))), wide ? 58 : 48, 26, wide ? 44 : 38);
   return (
-    <Panel kicker={kicker} title={title} source={source}>
+    <Panel kicker={kicker} title={title} source={source} logo={logo}>
       <div style={{ position: "relative", paddingTop: 10 * u }}>
         <div style={{ position: "absolute", left: 0, right: 0, top: 10 * u + 9 * u, height: 4 * u, background: PC.rule }}>
           <div style={{ height: "100%", width: `${line * 100}%`, background: PC.ruleStrong }} />
@@ -552,9 +581,9 @@ const TimelineStop: React.FC<{ i: number; n: number; ev: { date: string; text: s
 
 // ── PQuote ──────────────────────────────────────────────────────────────────
 
-export type PQuoteProps = Framed & { quote: string; author: string; role?: string; photo?: string };
+export type PQuoteProps = Framed & { quote: string; author: string; role?: string; photo?: string; orgLogo?: LogoSpec };
 
-export const PQuote: React.FC<PQuoteProps> = ({ kicker, source, quote, author, role, photo }) => {
+export const PQuote: React.FC<PQuoteProps> = ({ kicker, source, quote, author, role, photo, orgLogo, logo }) => {
   const { u, wide } = usePanel();
   const q = useBuild(0, 2, 0.2);
   const a = useBuild(1, 2, 0.3);
@@ -562,7 +591,13 @@ export const PQuote: React.FC<PQuoteProps> = ({ kicker, source, quote, author, r
   return (
     <PanelBg>
       <div style={{ position: "absolute", inset: `${70 * u}px ${wide ? 150 : 80}px ${110 * u}px ${wide ? 130 : 96}px`, display: "flex", flexDirection: "column", justifyContent: "center" }}>
-        {kicker ? <Label style={{ opacity: a, marginBottom: 36 * u }}>{kicker}</Label> : null}
+        {/* `logo`: where the quote ran (a masthead), on the kicker's line, before it. */}
+        {logo || kicker ? (
+          <div style={{ display: "flex", alignItems: "center", gap: 24 * u, opacity: a, marginBottom: 36 * u }}>
+            {logo ? <Logo logo={logo} size={44} /> : null}
+            {kicker ? <Label>{kicker}</Label> : null}
+          </div>
+        ) : null}
         <div style={{ display: "flex", gap: 44 * u }}>
           <div style={{ flex: "none", width: 12 * u, background: PC.red, transform: `scaleY(${bar})`, transformOrigin: "top" }} />
           <div>
@@ -571,10 +606,18 @@ export const PQuote: React.FC<PQuoteProps> = ({ kicker, source, quote, author, r
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 24 * u, marginTop: 40 * u, ...rise(a, u) }}>
               {photo ? <Img src={panelAsset(photo)} style={{ width: 104 * u, height: 104 * u, objectFit: "cover", filter: "grayscale(0.2)" }} /> : null}
-              <div>
-                <div style={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: 58 * u, lineHeight: 1, textTransform: "uppercase" }}>{author}</div>
-                {role ? <div style={{ color: PC.muted, fontWeight: 400, fontSize: 34 * u, marginTop: 8 * u }}>{role}</div> : null}
-              </div>
+              {author ? (
+                <div>
+                  <div style={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: 58 * u, lineHeight: 1, textTransform: "uppercase" }}>{author}</div>
+                  {role ? <div style={{ color: PC.muted, fontWeight: 400, fontSize: 34 * u, marginTop: 8 * u }}>{role}</div> : null}
+                </div>
+              ) : null}
+              {orgLogo ? (
+                <div style={{ display: "flex", alignItems: "center", gap: 24 * u, paddingLeft: author ? 34 * u : 0, borderLeft: author ? `${2 * u}px solid ${PC.ruleStrong}` : "none" }}>
+                  <Logo logo={orgLogo} size={author ? 54 : 62} />
+                  {!author && role ? <div style={{ color: PC.muted, fontWeight: 400, fontSize: 34 * u }}>{role}</div> : null}
+                </div>
+              ) : null}
             </div>
           </div>
         </div>
@@ -594,7 +637,7 @@ export type PBarsProps = Framed & {
   note?: string;
 };
 
-export const PBars: React.FC<PBarsProps> = ({ kicker, title, source, items, prefix = "", suffix = "", decimals = 0, note }) => {
+export const PBars: React.FC<PBarsProps> = ({ kicker, title, source, logo, items, prefix = "", suffix = "", decimals = 0, note }) => {
   const { u, wide } = usePanel();
   const shown = items.slice(0, 6);
   const max = Math.max(...shown.map((i) => Math.abs(i.value)), 1e-9);
@@ -602,7 +645,7 @@ export const PBars: React.FC<PBarsProps> = ({ kicker, title, source, items, pref
   const dense = shown.length > (wide ? 2 : 4);
   const nb = useBuild(shown.length + 1, shown.length + 2);
   return (
-    <Panel kicker={kicker} title={title} source={source}>
+    <Panel kicker={kicker} title={title} source={source} logo={logo}>
       <div style={{ display: "flex", flexDirection: "column", gap: (dense ? 26 : 38) * u }}>
         {shown.map((item, i) => (
           <BarRow key={i} i={i} n={shown.length} item={item} max={max} prefix={prefix} suffix={suffix} decimals={decimals} dense={dense} />
@@ -651,16 +694,17 @@ const BarRow: React.FC<{
 /** Step reveal times -> interleaved step/arrow times (arrow just before its step). */
 const stepTimes = (r: number[]) => r.flatMap((t, i) => (i === 0 ? [t] : [Math.max(0, t - 0.02), t])) as number[];
 
-export type PFlowProps = Framed & { steps: { title: string; text?: string }[]; foot?: string; reveal?: number[] };
+type Step = { title: string; text?: string; logo?: LogoSpec };
+export type PFlowProps = Framed & { steps: Step[]; foot?: string; reveal?: number[] };
 
-export const PFlow: React.FC<PFlowProps> = ({ kicker, title, source, steps, foot, reveal }) => {
+export const PFlow: React.FC<PFlowProps> = ({ kicker, title, source, logo, steps, foot, reveal }) => {
   const { u, wide } = usePanel();
   const shown = steps.slice(0, 5);
   const n = shown.length;
   const tsize = fit("x".repeat(longest(shown.map((s) => s.title))), wide ? 72 : 60, 12, wide ? 50 : 40);
   const ft = useBuild(n + 1, n + 2);
   return (
-    <Panel kicker={kicker} title={title} source={source}>
+    <Panel kicker={kicker} title={title} source={source} logo={logo}>
       <div style={{ display: "flex", alignItems: "stretch" }}>
         {shown.map((s, i) => (
           <React.Fragment key={i}>
@@ -678,7 +722,7 @@ export const PFlow: React.FC<PFlowProps> = ({ kicker, title, source, steps, foot
   );
 };
 
-const FlowStep: React.FC<{ i: number; n: number; step: { title: string; text?: string }; size: number; reveal?: number[] }> = ({ i, n, step, size, reveal }) => {
+const FlowStep: React.FC<{ i: number; n: number; step: Step; size: number; reveal?: number[] }> = ({ i, n, step, size, reveal }) => {
   const { u } = usePanel();
   const { wide } = usePanel();
   const p = useReveal(i * 2, n * 2 - 1, reveal ? stepTimes(reveal) : undefined, 0.45);
@@ -687,7 +731,11 @@ const FlowStep: React.FC<{ i: number; n: number; step: { title: string; text?: s
     <div style={{ flex: 1, minWidth: 0, ...rise(p, u) }}>
       <div style={{ height: (last ? 8 : 4) * u, background: last ? PC.red : PC.ruleStrong }} />
       <div style={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: (wide ? 48 : 40) * u, color: PC.red, lineHeight: 1, marginTop: 22 * u }}>{pad2(i)}</div>
-      <div style={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: size * u, lineHeight: 1, marginTop: 10 * u, textTransform: "uppercase" }}>{step.title}</div>
+      {step.logo ? (
+        <LogoBox logo={step.logo} size={size * 1.15} style={{ marginTop: 14 * u }} />
+      ) : (
+        <div style={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: size * u, lineHeight: 1, marginTop: 10 * u, textTransform: "uppercase" }}>{step.title}</div>
+      )}
       {step.text ? <div style={{ marginTop: 14 * u, fontWeight: 400, fontSize: (wide ? 44 : 36) * u, lineHeight: 1.3, color: "#C8C8C8" }}><Rich text={step.text} /></div> : null}
     </div>
   );
@@ -707,11 +755,12 @@ const FlowArrow: React.FC<{ i: number; n: number; reveal?: number[] }> = ({ i, n
 
 // ── PExplainer: what a company / person / thing is ──────────────────────────
 
+type ExFact = { label: string; value: string; labelLogo?: LogoSpec; logos?: LogoSpec[] };
 export type PExplainerProps = Framed & {
   name: string;
-  logo?: string; // image path; shown on white
+  logo?: LogoSpec; // a path string: in a white square beside the name; an object: on the dark ground, above it
   lead: string;
-  facts?: { label: string; value: string }[];
+  facts?: ExFact[];
 };
 
 export const PExplainer: React.FC<PExplainerProps> = ({ kicker, source, name, logo, lead, facts = [] }) => {
@@ -735,13 +784,14 @@ export const PExplainer: React.FC<PExplainerProps> = ({ kicker, source, name, lo
         <div style={{ flex: wide ? 1.1 : "none" }}>
           <div style={rise(a, u)}>
             {kicker ? <Label>{kicker}</Label> : null}
+            {logo && typeof logo !== "string" ? <Logo logo={logo} size={wide ? 92 : 80} style={{ marginTop: 22 * u, marginBottom: name ? 26 * u : 0 }} /> : null}
             <div style={{ display: "flex", alignItems: "center", gap: 30 * u, marginTop: 14 * u }}>
-              {logo ? (
+              {typeof logo === "string" ? (
                 <div style={{ flex: "none", width: 170 * u, height: 170 * u, background: PC.white, display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
                   <Img src={panelAsset(logo)} style={{ maxWidth: "80%", maxHeight: "80%", objectFit: "contain" }} />
                 </div>
               ) : null}
-              <div style={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: fit(name, 150, 13, 92) * u, lineHeight: 0.92, textTransform: "uppercase" }}>{name}</div>
+              {name ? <div style={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: fit(name, 150, 13, 92) * u, lineHeight: 0.92, textTransform: "uppercase" }}>{name}</div> : null}
             </div>
           </div>
           <div style={{ fontWeight: 400, fontSize: fit(lead, wide ? 58 : 50, 70, wide ? 44 : 38) * u, lineHeight: 1.3, marginTop: 30 * u, color: "#E4E4E4", ...rise(b, u) }}>
@@ -761,15 +811,23 @@ export const PExplainer: React.FC<PExplainerProps> = ({ kicker, source, name, lo
   );
 };
 
-const ExplainFact: React.FC<{ i: number; n: number; f: { label: string; value: string } }> = ({ i, n, f }) => {
+const ExplainFact: React.FC<{ i: number; n: number; f: ExFact }> = ({ i, n, f }) => {
   const { u, wide } = usePanel();
   const p = useBuild(i + 2, n + 2);
   return (
     <div style={{ borderTop: `${2 * u}px solid ${i === 0 ? PC.ruleStrong : PC.rule}`, padding: `${18 * u}px 0`, ...rise(p, u) }}>
-      <Label size={26}>{f.label}</Label>
-      <div style={{ fontWeight: 700, fontSize: fit(f.value, wide ? 56 : 48, 28, wide ? 42 : 36) * u, lineHeight: 1.2, marginTop: 6 * u }}>
-        <Rich text={f.value} />
-      </div>
+      {f.labelLogo ? <Logo logo={f.labelLogo} size={46} style={{ marginBottom: 8 * u }} /> : <Label size={26}>{f.label}</Label>}
+      {f.logos?.length ? (
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: `${18 * u}px ${44 * u}px`, marginTop: 14 * u }}>
+          {f.logos.map((l, k) => (
+            <Logo key={k} logo={l} size={wide ? 52 : 46} />
+          ))}
+        </div>
+      ) : (
+        <div style={{ fontWeight: 700, fontSize: fit(f.value, wide ? 56 : 48, 28, wide ? 42 : 36) * u, lineHeight: 1.2, marginTop: 6 * u }}>
+          <Rich text={f.value} />
+        </div>
+      )}
     </div>
   );
 };
@@ -782,11 +840,11 @@ export type PStackProps = Framed & {
   reveal?: number[];
 };
 
-export const PStack: React.FC<PStackProps> = ({ kicker, title, source, layers, highlight, reveal }) => {
+export const PStack: React.FC<PStackProps> = ({ kicker, title, source, logo, layers, highlight, reveal }) => {
   const shown = layers.slice(0, 5);
   const n = shown.length;
   return (
-    <Panel kicker={kicker} title={title} source={source} titleSize={110}>
+    <Panel kicker={kicker} title={title} source={source} logo={logo} titleSize={110}>
       <div style={{ display: "flex", flexDirection: "column-reverse" }}>
         {shown.map((l, i) => (
           <StackLayer key={i} i={i} n={n} layer={l} hot={i === highlight} reveal={reveal} />
