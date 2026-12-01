@@ -127,6 +127,36 @@ python -m clipper set-edl 2026-07-20_ep12 --file edl.json
 python -m clipper export-xml 2026-07-20_ep12
 ```
 
+### From one finished video
+
+When there are no camera files, only the finished episode (a YouTube upload, an
+export), the editor has already chosen the angle for every moment and the mics
+are one mix. `clipper.process` recovers what a multicam project is given:
+
+- **the cuts**, and what each shot shows: one person, several side by side, the
+  whole table, or no one (titles, a logo). The opening teaser and the outro are
+  marked so nothing is picked from them;
+- **who is speaking**, learned from the picture: the sound under each person's
+  close-ups teaches that person's voice;
+- **the transcript**, made in one pass, with every word given to a speaker;
+- **overlaps**, where two people talk at once. The longer ones are separated
+  into two voices and transcribed apart, and kept only when each voice clearly
+  matches one person.
+
+It ends with a review page: the video with the speaker, the camera label and
+the transcript over it word by word, a zoomable timeline of shots, voices and
+overlaps, and each planned clip playable as a rough cut (its sections back to
+back, cropped to vertical around the person on screen). Served by
+`clipper.review_server`, the page saves names, flagged shots and clip verdicts
+into the project.
+
+```bash
+python -m clipper create-project "EP5" --camera main=episode.mp4 --primary main --language uz
+python -m clipper.process 2026-12-01_ep5 --proxy episode_720p.mp4   # skips what is done
+python -m clipper.review_server 2026-12-01_ep5                      # the review page
+python -m clipper.process 2026-12-01_ep5 --only review              # after the EDL changes
+```
+
 ## Long-form
 
 `longform/` makes graphics for the transparent panes of a show's 4K long-form

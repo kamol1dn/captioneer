@@ -42,6 +42,7 @@ refusal is rendering reel graphics into a landscape frame.
 | Reels from an episode: pick, cut, caption | `clip-episode` | the show's RULES.md |
 | Graphics and b-roll on a finished cut | `broll-pass` (a fresh session) | the show's RULES.md |
 | Reels rendered end to end, no Premiere finish | `clip-episode` for the cut, then the sibling `reel-studio` repo | that repo's `CLAUDE.md` |
+| Reels from one finished video (a YouTube upload, an export), no camera files | `python -m clipper.process <project>` first, then `clip-episode` for the picks | the docstring of `clipper/process.py`; the README's "From one finished video" |
 | Long-form pane graphics, headlines, names bar | `longform-panels` | `longform/README.md`, the show's long-form file |
 | Graphics placed in a live Premiere timeline | `skleyka-longform` | `skleyka/README.md`, the show's handoff |
 | Captions for one video | none | `caption_engine/` and the README's "Captions" |
