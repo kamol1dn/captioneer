@@ -73,3 +73,6 @@ graphics/public/_assets/
 
 # Remotion's downloaded headless Chrome (~270 MB), re-fetched on demand
 .remotion/
+
+# FFmpeg binaries: run.bat downloads them on first setup
+ffmpeg-7.1/

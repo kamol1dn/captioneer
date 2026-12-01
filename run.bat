@@ -12,9 +12,10 @@ cd /d "%~dp0"
 title Caption Engine
 
 rem ----------------------------------------------------------------------------
-rem The project ships its own copy of FFmpeg (the tool that reads audio out of
-rem video files) in the "ffmpeg-7.1" folder. This line tells Windows to use it
-rem for this session only - it does not change anything else on the computer.
+rem The project keeps its own copy of FFmpeg (the tool that reads audio out of
+rem video files) in the "ffmpeg-7.1" folder, downloaded during first-time setup.
+rem This line tells Windows to use it for this session only - it does not
+rem change anything else on the computer.
 rem ----------------------------------------------------------------------------
 set "PATH=%~dp0ffmpeg-7.1\bin;%PATH%"
 
@@ -117,9 +118,17 @@ rem ============================================================================
 rem  STEP 5 / 6 - FFmpeg wiring
 rem ============================================================================
 echo.
-echo [Step 5 of 6] Copying the bundled FFmpeg files into the AI libraries...
+echo [Step 5 of 6] Getting FFmpeg and copying it into the AI libraries...
 echo               One of the libraries needs FFmpeg's files sitting right
 echo               next to it or it refuses to start. This fixes that.
+rem FFmpeg is not stored in the repository (it is 150 MB of binaries). If the
+rem "ffmpeg-7.1" folder is missing, download the 7.1 shared build once.
+if exist "ffmpeg-7.1\bin\ffmpeg.exe" goto ffmpeg_ready
+echo               Downloading FFmpeg 7.1 (about 70 MB)...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; New-Item -ItemType Directory -Force 'ffmpeg-7.1\bin' | Out-Null; Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build-shared.zip' -OutFile 'ffmpeg-7.1\ffmpeg.zip'; Expand-Archive -Path 'ffmpeg-7.1\ffmpeg.zip' -DestinationPath 'ffmpeg-7.1\_unpack' -Force; Copy-Item 'ffmpeg-7.1\_unpack\*\bin\*' 'ffmpeg-7.1\bin' -Force; Remove-Item -Recurse -Force 'ffmpeg-7.1\_unpack'; Remove-Item -Force 'ffmpeg-7.1\ffmpeg.zip'"
+if errorlevel 1 goto fail_ffmpeg
+if not exist "ffmpeg-7.1\bin\ffmpeg.exe" goto fail_ffmpeg
+:ffmpeg_ready
 if not exist "venv\Lib\site-packages\torchcodec\" goto fail_torchcodec
 copy /y "ffmpeg-7.1\bin\av*.dll"       "venv\Lib\site-packages\torchcodec\" >nul
 copy /y "ffmpeg-7.1\bin\sw*.dll"       "venv\Lib\site-packages\torchcodec\" >nul
@@ -179,6 +188,16 @@ echo.
 echo  Python was just installed, but this window cannot see it yet.
 echo  FIX: Simply close this window and double-click run.bat again.
 echo       Setup will continue where it left off.
+pause
+exit /b 1
+
+:fail_ffmpeg
+echo.
+echo  PROBLEM: FFmpeg could not be downloaded automatically.
+echo  FIX:     Check the internet connection and double-click run.bat
+echo           again. Or download "ffmpeg-7.1.1-full_build-shared.zip"
+echo           from https://github.com/GyanD/codexffmpeg/releases and
+echo           copy everything in its "bin" folder into "ffmpeg-7.1\bin".
 pause
 exit /b 1
 

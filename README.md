@@ -66,7 +66,8 @@ name it with `show`, and the skills read its rules before working.
 
 Windows, one click: double-click **`run.bat`**. The first launch installs
 Python 3.12, PyTorch (the GPU build if there is an NVIDIA card), the
-transcription libraries, and wires the bundled FFmpeg 7.1 into place. That is a
+transcription libraries, and downloads FFmpeg 7.1 into `ffmpeg-7.1/` (it is not
+kept in the repository) and wires it into place. That is a
 few GB and can take 10 to 30 minutes; later launches open the caption app at
 `http://127.0.0.1:8765` in seconds. The speech models download on first use.
 
@@ -220,7 +221,7 @@ graphics/         Remotion: the engine's default templates (templates.json), ren
 longform/         screenshots with phrase marks, word timings, plan templates
 skleyka/          Premiere bridge: CEP panel, ExtendScript helpers, MCP server, placement, baking
 long_captions/    .srt/.vtt generator
-ffmpeg-7.1/       bundled FFmpeg
+ffmpeg-7.1/       FFmpeg 7.1 shared build, fetched by run.bat (git-ignored)
 assets-fonts/     the engine's free fonts (Montserrat)
 .claude/skills/   clip-episode and broll-pass: how Claude runs the pipeline
 ```
