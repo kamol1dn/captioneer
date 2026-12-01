@@ -66,7 +66,8 @@ name it with `show`, and the skills read its rules before working.
 
 Windows, one click: double-click **`run.bat`**. The first launch installs
 Python 3.12, PyTorch (the GPU build if there is an NVIDIA card), the
-transcription libraries, and wires the bundled FFmpeg 7.1 into place. That is a
+transcription libraries, and downloads FFmpeg 7.1 into `ffmpeg-7.1/` (it is not
+kept in the repository) and wires it into place. That is a
 few GB and can take 10 to 30 minutes; later launches open the caption app at
 `http://127.0.0.1:8765` in seconds. The speech models download on first use.
 
@@ -124,6 +125,36 @@ python -m clipper ingest 2026-07-20_ep12 --diarize --wait
 python -m clipper outline 2026-07-20_ep12
 python -m clipper set-edl 2026-07-20_ep12 --file edl.json
 python -m clipper export-xml 2026-07-20_ep12
+```
+
+### From one finished video
+
+When there are no camera files, only the finished episode (a YouTube upload, an
+export), the editor has already chosen the angle for every moment and the mics
+are one mix. `clipper.process` recovers what a multicam project is given:
+
+- **the cuts**, and what each shot shows: one person, several side by side, the
+  whole table, or no one (titles, a logo). The opening teaser and the outro are
+  marked so nothing is picked from them;
+- **who is speaking**, learned from the picture: the sound under each person's
+  close-ups teaches that person's voice;
+- **the transcript**, made in one pass, with every word given to a speaker;
+- **overlaps**, where two people talk at once. The longer ones are separated
+  into two voices and transcribed apart, and kept only when each voice clearly
+  matches one person.
+
+It ends with a review page: the video with the speaker, the camera label and
+the transcript over it word by word, a zoomable timeline of shots, voices and
+overlaps, and each planned clip playable as a rough cut (its sections back to
+back, cropped to vertical around the person on screen). Served by
+`clipper.review_server`, the page saves names, flagged shots and clip verdicts
+into the project.
+
+```bash
+python -m clipper create-project "EP5" --camera main=episode.mp4 --primary main --language uz
+python -m clipper.process 2026-12-01_ep5 --proxy episode_720p.mp4   # skips what is done
+python -m clipper.review_server 2026-12-01_ep5                      # the review page
+python -m clipper.process 2026-12-01_ep5 --only review              # after the EDL changes
 ```
 
 ## Long-form
@@ -220,7 +251,7 @@ graphics/         Remotion: the engine's default templates (templates.json), ren
 longform/         screenshots with phrase marks, word timings, plan templates
 skleyka/          Premiere bridge: CEP panel, ExtendScript helpers, MCP server, placement, baking
 long_captions/    .srt/.vtt generator
-ffmpeg-7.1/       bundled FFmpeg
+ffmpeg-7.1/       FFmpeg 7.1 shared build, fetched by run.bat (git-ignored)
 assets-fonts/     the engine's free fonts (Montserrat)
 .claude/skills/   clip-episode and broll-pass: how Claude runs the pipeline
 ```
