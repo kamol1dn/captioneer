@@ -56,8 +56,22 @@ def find_template(root, track=None):
                         continue
                     val = _source_text(eff).findtext("value")
                     if val:
-                        return seq, ti, ci, eff, base64.b64decode(val), eff.findtext("name")
+                        blob = base64.b64decode(val)
+                        return seq, ti, ci, eff, blob, _stored_text(blob, eff.findtext("name") or "")
     raise ValueError("no Essential Graphics text clip with a Source Text value in the template")
+
+
+def _stored_text(blob: bytes, name: str) -> str:
+    """The text as the blob stores it. An earlier output of this module pads its
+    text with spaces while the clip's name holds it trimmed, so read the whole
+    string from its length prefix rather than trusting the name."""
+    ob = name.strip().encode("utf-8")
+    at = blob.find(ob) if ob else -1
+    if at >= 4:
+        n = int.from_bytes(blob[at - 4:at], "little")
+        if len(ob) <= n <= len(blob) - at and blob[at + len(ob):at + n].strip(b" ") == b"":
+            return blob[at:at + n].decode("utf-8")
+    return name
 
 
 def retext(blob: bytes, old: str, new: str) -> bytes:

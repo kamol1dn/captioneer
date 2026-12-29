@@ -89,8 +89,20 @@ def run(body: str, args: dict | None = None, timeout: float = 60.0):
                 )
         time.sleep(0.05)
 
-    raw = res.read_text(encoding="utf-8")
-    res.unlink(missing_ok=True)
+    # The answer exists before Premiere (or a virus scanner) lets go of it, and
+    # Windows then refuses the read: the command already ran, so wait, don't fail.
+    for attempt in range(40):
+        try:
+            raw = res.read_text(encoding="utf-8")
+            break
+        except PermissionError:
+            if attempt == 39:
+                raise
+            time.sleep(0.05)
+    try:
+        res.unlink(missing_ok=True)
+    except PermissionError:
+        pass
     try:
         envelope = json.loads(raw)
     except ValueError:

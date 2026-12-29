@@ -427,12 +427,15 @@ def replace(overlay_id: str, file: str | None = None, keep_end: bool = False,
     ctx, data, entry = _entry(sequence, overlay_id)
     zero = int(ctx["zero"])
     new_file = file or entry["file"]
+    # Back onto the track it was on: a named one ("SKL wall") may carry a grade.
+    name = str(entry.get("lane") or "").removeprefix("SKL ")
+    lane = name if name and not name.isdigit() else None
     remove(overlay_id, sequence=ctx["id"], forget=False)
     return place(new_file, _sec(int(entry["start_ticks"]), zero),
                  _sec(int(entry["end_ticks"]), zero) if keep_end else None,
                  kind=entry["kind"], label=entry["label"], style=entry.get("style"),
                  media_in=entry.get("media_in", 0.0), sequence=ctx["id"],
-                 overlay_id=overlay_id, refresh=True)
+                 lane=lane, overlay_id=overlay_id, refresh=True)
 
 
 _REMOVE = r"""
